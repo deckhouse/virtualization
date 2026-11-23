@@ -19,11 +19,15 @@ package vm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -82,7 +86,10 @@ func (t *migratableTest) reportsMissingMigrationTarget() {
 
 	By("Waiting for the virtual machine to run")
 	Expect(vmObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)).To(Succeed())
-	Expect(vmObs.WaitFor(haveMigratableReason(vmcondition.ReasonMigratable), framework.MiddleTimeout)).To(Succeed())
+
+	fitReason := t.expectedMigratableReason(ctx)
+	Expect(vmObs.WaitFor(haveMigratableReason(fitReason), framework.MiddleTimeout)).To(Succeed(),
+		"the virtual machine is expected to be migratable with reason %s", fitReason)
 
 	node, err := util.GetVMNode(ctx, t.Framework, t.VM)
 	Expect(err).NotTo(HaveOccurred())
@@ -99,7 +106,24 @@ func (t *migratableTest) reportsMissingMigrationTarget() {
 	// A machine that lost its only target must report the target back once the cluster has one
 	// again, without waiting for anything else to happen to the machine.
 	By("Checking the virtual machine becomes migratable again")
-	Expect(vmObs.WaitFor(haveMigratableReason(vmcondition.ReasonMigratable), framework.MiddleTimeout)).To(Succeed())
+	Expect(vmObs.WaitFor(haveMigratableReason(fitReason), framework.MiddleTimeout)).To(Succeed(),
+		"the virtual machine is expected to be migratable with reason %s again", fitReason)
+}
+
+// A disk off ReadWriteMany storage migrates with the VM, so Migratable stays True with its own reason.
+func (t *migratableTest) expectedMigratableReason(ctx context.Context) vmcondition.MigratableReason {
+	GinkgoHelper()
+
+	vd := &v1alpha2.VirtualDisk{}
+	Expect(t.Framework.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(t.VD), vd)).To(Succeed())
+	pvc, err := t.Framework.KubeClient().CoreV1().PersistentVolumeClaims(vd.Namespace).Get(ctx, vd.Status.Target.PersistentVolumeClaim, metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred(), "failed to get the PVC of VirtualDisk %s/%s", vd.Namespace, vd.Name)
+
+	if slices.Contains(pvc.Spec.AccessModes, corev1.ReadWriteMany) {
+		return vmcondition.ReasonMigratable
+	}
+
+	return vmcondition.ReasonDisksShouldBeMigrating
 }
 
 func (t *migratableTest) dropsConditionWhileStopped() {
@@ -165,6 +189,11 @@ func haveMigratableReason(reason vmcondition.MigratableReason) vmobs.Predicate {
 		cond := meta.FindStatusCondition(vm.Status.Conditions, vmcondition.TypeMigratable.String())
 		if cond == nil {
 			return false, nil
+		}
+
+		// Without VolumeMigration (CE) a machine on ReadWriteOnce storage never reports a missing target.
+		if cond.Reason == vmcondition.ReasonDisksNotMigratable.String() {
+			return false, errors.New("the disks of the virtual machine cannot migrate: run the spec on ReadWriteMany storage or on an edition with VolumeMigration")
 		}
 
 		return cond.Reason == reason.String(), nil
