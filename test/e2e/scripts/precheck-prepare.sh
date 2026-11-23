@@ -27,10 +27,11 @@ CMD=(
   --no-color
 )
 
-# Add filter based on environment variables.
+# Apply the same filters as the run, so a precheck of an excluded spec does not run.
 if [ -n "${FOCUS:-}" ]; then
   CMD+=(--focus "$FOCUS")
-elif [ -n "${LABELS:-}" ]; then
+fi
+if [ -n "${LABELS:-}" ]; then
   CMD+=(--label-filter "$LABELS")
 fi
 

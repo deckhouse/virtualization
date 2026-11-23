@@ -79,18 +79,7 @@ func (c *rwoImmediateStorageClassPrecheck) Run(ctx context.Context, f *framework
 		return nil
 	}
 
-	// Resolve the access mode the same way the virtualization-controller does:
-	// annotations on the StorageClass first, then the StorageProfile capabilities.
-	modeGetter := volumemode.NewVolumeAndAccessModesGetter(k8sClient, func(ctx context.Context, name string) (*storagev1alpha1.StorageProfile, error) {
-		obj := &rewrite.StorageProfile{}
-		if err := f.RewriteClient().Get(ctx, name, obj); err != nil {
-			return nil, err
-		}
-
-		return obj.StorageProfile, nil
-	})
-
-	_, accessMode, err := modeGetter.GetVolumeAndAccessModes(ctx, sc)
+	accessMode, err := storageClassAccessMode(ctx, f, sc)
 	if err != nil {
 		return fmt.Errorf("%s=no to disable this precheck: resolve access mode for StorageClass %q: %w", rwoImmediateStorageClassPrecheckEnvName, sc.Name, err)
 	}
@@ -105,6 +94,22 @@ func (c *rwoImmediateStorageClassPrecheck) Run(ctx context.Context, f *framework
 		"run on (or to two different nodes) — the pod stays Pending forever and disks hang in Provisioning. "+
 		"Use a WaitForFirstConsumer StorageClass instead (set %s)",
 		rwoImmediateStorageClassPrecheckEnvName, sc.Name, accessMode, config.StorageClassNameEnv)
+}
+
+// storageClassAccessMode resolves the access mode of the disks on the StorageClass the same way the
+// virtualization-controller does: annotations on the StorageClass first, then the StorageProfile capabilities.
+func storageClassAccessMode(ctx context.Context, f *framework.Framework, sc *storagev1.StorageClass) (corev1.PersistentVolumeAccessMode, error) {
+	modeGetter := volumemode.NewVolumeAndAccessModesGetter(f.GenericClient(), func(ctx context.Context, name string) (*storagev1alpha1.StorageProfile, error) {
+		obj := &rewrite.StorageProfile{}
+		if err := f.RewriteClient().Get(ctx, name, obj); err != nil {
+			return nil, err
+		}
+
+		return obj.StorageProfile, nil
+	})
+	_, accessMode, err := modeGetter.GetVolumeAndAccessModes(ctx, sc)
+
+	return accessMode, err
 }
 
 // Register rwoImmediateStorageClassPrecheck as common (runs for all tests).

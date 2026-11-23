@@ -88,16 +88,19 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 
 		return object.NewMinimalVM("", f.Namespace().Name,
 			vmbuilder.WithName(name),
+			vmbuilder.WithLabel(vmLabelKey, name),
 			vmbuilder.WithBlockDeviceRefs(refs...),
 		)
 	}
 
 	// setDisks replaces the disk refs of the VM, retrying while the controllers update it.
+	// It works on a copy: the watchOneWriter goroutine reads the VM object meanwhile.
 	setDisks := func(vm *v1alpha2.VirtualMachine, names ...string) {
 		GinkgoHelper()
 
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			if err := f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vm), vm); err != nil {
+			cur := &v1alpha2.VirtualMachine{}
+			if err := f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vm), cur); err != nil {
 				return err
 			}
 
@@ -106,9 +109,9 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 				refs = append(refs, v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.DiskDevice, Name: name})
 			}
 
-			vm.Spec.BlockDeviceRefs = refs
+			cur.Spec.BlockDeviceRefs = refs
 
-			return f.Clients.GenericClient().Update(ctx, vm)
+			return f.Clients.GenericClient().Update(ctx, cur)
 		})
 		Expect(err).NotTo(HaveOccurred())
 	}
@@ -256,6 +259,9 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		)
 		owner = newVM("vm-owner", ownerRoot, shared)
 		waiter = newVM("vm-waiter", waiterRoot)
+		// On node-local storage a disk is reachable only from its node, so the disks move between
+		// VMs on one node. Specs that migrate a VM migrate the owner.
+		waiter.Spec.Affinity = affinityToVM(owner.Name)
 
 		ownerObs = vmobs.StartObserver(ctx, f, owner)
 		ownerObs.Never(vmobs.BeFailed())
@@ -562,17 +568,17 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		util.WaitDiskInExpectedPhase(ctx, f, disk)
 		watchOneWriter(disk)
 
-		By("Migrating the waiting VM and attaching a disk to it meanwhile")
+		By("Migrating the VM and attaching a disk to it meanwhile")
 
-		vmop := util.MigrateVirtualMachine(f, waiter)
-
+		vmop := util.MigrateVirtualMachine(f, owner)
+		// On node-local storage the operation stays Pending while the disks are copied to the target node.
 		eventually.UntilAssertion(func(g Gomega) {
 			cur := &v1alpha2.VirtualMachineOperation{}
 			g.Expect(f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vmop), cur)).To(Succeed())
 			g.Expect(cur.Status.Phase).To(BeElementOf(v1alpha2.VMOPPhaseInProgress, v1alpha2.VMOPPhaseCompleted))
-		}, framework.MiddleTimeout, eventually.WithPolling(time.Second))
+		}, framework.LongTimeout, eventually.WithPolling(time.Second))
 
-		vmbda := newAttachment("vmbda-migrating", waiter, disk)
+		vmbda := newAttachment("vmbda-migrating", owner, disk)
 		vmbdaObs := vmbdaobs.StartObserver(ctx, f, vmbda)
 		vmbdaObs.Never(vmbdaobs.BeFailed())
 		Expect(f.CreateWithDeferredDeletion(ctx, vmbda)).To(Succeed())
@@ -596,7 +602,7 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 
 		By("Waiting for the attachment once the migration is over")
 		Expect(vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)).To(Succeed())
-		Expect(waiterObs.WaitFor(vmobs.HaveBlockDevicesAttached(disk.Name), framework.LongTimeout)).To(Succeed())
+		Expect(ownerObs.WaitFor(vmobs.HaveBlockDevicesAttached(disk.Name), framework.LongTimeout)).To(Succeed())
 	})
 
 	It("starts a stopped VM without a disk whose attachment was deleted while it was off", func() {
@@ -636,7 +642,8 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 
 	// startMigration migrates the VM and returns while the migration is in progress: a deleted attachment
 	// of a migrating VM is kept until the migration ends, so the next attachment meets it being deleted.
-	// A small VM migrates in seconds, hence the fast polling.
+	// A small VM migrates in seconds, hence the fast polling. On node-local storage the operation stays
+	// Pending while the disks are copied to the target node.
 	startMigration := func(vm *v1alpha2.VirtualMachine) *v1alpha2.VirtualMachineOperation {
 		GinkgoHelper()
 
@@ -645,8 +652,14 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		eventually.UntilAssertion(func(g Gomega) {
 			cur := &v1alpha2.VirtualMachineOperation{}
 			g.Expect(f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vmop), cur)).To(Succeed())
+
+			switch cur.Status.Phase {
+			case v1alpha2.VMOPPhaseFailed, v1alpha2.VMOPPhaseCompleted, v1alpha2.VMOPPhaseSuperseded:
+				StopTrying(fmt.Sprintf("%s ended %s before InProgress: %v", vmop.Name, cur.Status.Phase, cur.Status.Conditions)).Now()
+			}
+
 			g.Expect(cur.Status.Phase).To(Equal(v1alpha2.VMOPPhaseInProgress))
-		}, framework.MiddleTimeout, eventually.WithPolling(200*time.Millisecond))
+		}, framework.LongTimeout, eventually.WithPolling(200*time.Millisecond))
 
 		return vmop
 	}
@@ -678,7 +691,8 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		GinkgoWriter.Printf("%s created, %s still exists: %t\n", next.Name, previous.Name, prevErr == nil)
 	}
 
-	It("moves a disk off a migrating VM to another VM without a rejection", func() {
+	// After a migration a ReadWriteOnce disk is on the node of the owner, out of reach of the other VM.
+	It("moves a disk off a migrating VM to another VM without a rejection", Label(precheck.PrecheckRWXStorageClass), func() {
 		disk := newBlank("vd-move-migrating")
 		Expect(f.CreateWithDeferredDeletion(ctx, disk)).To(Succeed())
 		util.WaitDiskInExpectedPhase(ctx, f, disk)
@@ -712,15 +726,15 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		util.WaitDiskInExpectedPhase(ctx, f, disk)
 		watchOneWriter(disk)
 
-		previous := newAttachment("vmbda-reattach-old", waiter, disk)
+		previous := newAttachment("vmbda-reattach-old", owner, disk)
 		Expect(f.CreateWithDeferredDeletion(ctx, previous)).To(Succeed())
 		previousObs := vmbdaobs.StartObserver(ctx, f, previous)
 		Expect(previousObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)).To(Succeed())
 
 		By("Migrating the VM and re-attaching the disk under another name meanwhile")
 
-		vmop := startMigration(waiter)
-		next := newAttachment("vmbda-reattach-new", waiter, disk)
+		vmop := startMigration(owner)
+		next := newAttachment("vmbda-reattach-new", owner, disk)
 		nextObs := vmbdaobs.StartObserver(ctx, f, next)
 		nextObs.Never(vmbdaobs.BeFailed())
 		replaceAttachment(previous, next)
@@ -735,10 +749,10 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 			g.Expect(k8serrors.IsNotFound(err)).To(BeTrue(), "the previous attachment must be gone")
 		}, framework.LongTimeout, eventually.WithPolling(hotplugPolling))
 		Consistently(func(g Gomega) {
-			g.Expect(hasVolume(g, waiter, disk)).To(BeTrue(), "the unplug of the previous attachment must not remove the disk")
+			g.Expect(hasVolume(g, owner, disk)).To(BeTrue(), "the unplug of the previous attachment must not remove the disk")
 
 			cur := &v1alpha2.VirtualMachine{}
-			g.Expect(f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(waiter), cur)).To(Succeed())
+			g.Expect(f.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(owner), cur)).To(Succeed())
 			idx := slices.IndexFunc(cur.Status.BlockDeviceRefs, func(bd v1alpha2.BlockDeviceStatusRef) bool {
 				return bd.Kind == v1alpha2.DiskDevice && bd.Name == disk.Name
 			})

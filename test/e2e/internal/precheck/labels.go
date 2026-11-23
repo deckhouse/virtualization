@@ -42,6 +42,9 @@ const (
 	// This is a common precheck that runs for all tests automatically.
 	PrecheckRWOImmediateStorageClass = "rwo-immediate-sc-precheck"
 
+	// PrecheckRWXStorageClass - the suite StorageClass must give ReadWriteMany disks.
+	PrecheckRWXStorageClass = "rwx-sc-precheck"
+
 	// PrecheckSnapshot - test requires the CSI snapshot machinery: state-snapshotter and
 	// storage-foundation enabled, the deprecated snapshot-controller disabled.
 	PrecheckSnapshot = "snapshot-precheck"
@@ -109,6 +112,7 @@ func KnownPrecheckLabels() []string {
 		PrecheckSVDM,
 		PrecheckDefaultStorageClass,
 		PrecheckRWOImmediateStorageClass,
+		PrecheckRWXStorageClass,
 		PrecheckSnapshot,
 		PrecheckVirtualization,
 		PrecheckMigrationLimits,

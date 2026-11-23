@@ -58,7 +58,19 @@ type specReport struct {
 	ContainerHierarchyLabels [][]string `json:"ContainerHierarchyLabels"`
 	LeafNodeText             string     `json:"LeafNodeText"`
 	LeafNodeType             string     `json:"LeafNodeType"`
+	LeafNodeLabels           []string   `json:"LeafNodeLabels"`
 	State                    string     `json:"State"`
+}
+
+// labels returns the labels of the spec: those of its containers and of the It itself.
+func (r specReport) labels() []string {
+	var labels []string
+
+	for _, levelLabels := range r.ContainerHierarchyLabels {
+		labels = append(labels, levelLabels...)
+	}
+
+	return append(labels, r.LeafNodeLabels...)
 }
 
 // Precheck defines interface for precheck implementations.
@@ -134,14 +146,9 @@ func LoadSpecLabelsFromFile(filename, labelFilter string) {
 				continue
 			}
 
-			var labels []string
-			for _, levelLabels := range r.ContainerHierarchyLabels {
-				labels = append(labels, levelLabels...)
-			}
-
 			allSpecs = append(allSpecs, specInfo{
 				Location: location,
-				Labels:   labels,
+				Labels:   r.labels(),
 			})
 		}
 	}
@@ -293,15 +300,9 @@ func ValidateFromJSONFile(filename string) error {
 				continue
 			}
 
-			// Flatten labels from all hierarchy levels
-			var labels []string
-			for _, levelLabels := range r.ContainerHierarchyLabels {
-				labels = append(labels, levelLabels...)
-			}
-
 			specs = append(specs, specInfo{
 				Location: location,
-				Labels:   labels,
+				Labels:   r.labels(),
 			})
 		}
 	}
