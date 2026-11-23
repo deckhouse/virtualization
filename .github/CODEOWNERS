@@ -1,5 +1,4 @@
 *                                                         @Isteb4k
-/.github/                                                 @universal-itengineer @nevermarine
 
 /crds/                                                    @fl64 @prismagod @goganat
 /docs/                                                    @fl64 @prismagod @goganat
@@ -7,15 +6,14 @@
 /monitoring/                                              @fl64 @Isteb4k
 /tests/                                                   @hardcoretime @danilrwx
 
-/images/                                                  @universal-itengineer @nevermarine
-/images/pvc-artifact/                                     @Isteb4k @yaroslavborbat @diafour
-/images/virt-artifact/                                    @Isteb4k @yaroslavborbat @diafour
-/images/dvcr-artifact/                                    @Isteb4k @yaroslavborbat @diafour
-/images/vm-route-forge/                                   @yaroslavborbat @diafour
-/images/kube-api-rewriter/                                @diafour @yaroslavborbat
-/images/virtualization-artifact/                          @Isteb4k @yaroslavborbat
-/images/virtualization-artifact/pkg/controller/vm/        @yaroslavborbat @Isteb4k
+/images/pvc-artifact/                                     @Isteb4k @diafour
+/images/virt-artifact/                                    @Isteb4k @diafour
+/images/dvcr-artifact/                                    @Isteb4k @diafour
+/images/vm-route-forge/                                   @diafour
+/images/kube-api-rewriter/                                @diafour
+/images/virtualization-artifact/                          @Isteb4k
+/images/virtualization-artifact/pkg/controller/vm/        @Isteb4k
 /images/virtualization-artifact/pkg/controller/vmip/      @LopatinDmitr @Isteb4k
 /images/virtualization-artifact/pkg/controller/vmiplease/ @LopatinDmitr @Isteb4k
 
-*werf*                                                    @universal-itengineer @nevermarine
+*werf*                                                    @fl64 @Isteb4k

@@ -40,6 +40,8 @@ linters-settings:
           - test/performance/ssh
           - images/dvcr-artifact/staging
           - images/pvc-artifact/staging
+          # Vendored third-party files keep their own licenses (LICENSE next to each).
+          - .agents/skills
   container:
     exclude-rules:
       readiness-probe:
