@@ -40,6 +40,36 @@ var _ = Describe("checkPeerMigratable", func() {
 		Expect(checkPeerMigratable(running())).To(Succeed())
 	})
 
+	It("accepts a VM with only the explicit Main network", func() {
+		vm := running()
+		vm.Spec.Networks = []v1alpha2.NetworksSpec{{Type: v1alpha2.NetworksTypeMain}}
+		vm.Status.Networks = []v1alpha2.NetworksStatus{{Type: v1alpha2.NetworksTypeMain}}
+		Expect(checkPeerMigratable(vm)).To(Succeed())
+	})
+
+	DescribeTable("refuses a VM with an additional network", func(networkType string) {
+		vm := running()
+		vm.Spec.Networks = []v1alpha2.NetworksSpec{
+			{Type: v1alpha2.NetworksTypeMain},
+			{Type: networkType, Name: "extra"},
+		}
+		Expect(checkPeerMigratable(vm)).To(MatchError(ContainSubstring("while it uses additional networks")))
+	},
+		Entry("project network", v1alpha2.NetworksTypeNetwork),
+		Entry("cluster network", v1alpha2.NetworksTypeClusterNetwork),
+		Entry("underlay network", v1alpha2.NetworksTypeUnderlayNetwork),
+	)
+
+	It("refuses a VM while an additional network is still detaching", func() {
+		vm := running()
+		vm.Spec.Networks = []v1alpha2.NetworksSpec{{Type: v1alpha2.NetworksTypeMain}}
+		vm.Status.Networks = []v1alpha2.NetworksStatus{
+			{Type: v1alpha2.NetworksTypeMain},
+			{Type: v1alpha2.NetworksTypeClusterNetwork, Name: "extra"},
+		}
+		Expect(checkPeerMigratable(vm)).To(MatchError(ContainSubstring(`until additional network "extra" is detached`)))
+	})
+
 	DescribeTable("accepts a migration whose snapshot session is handled by the controller", func(condition vmcondition.Type) {
 		vm := running()
 		vm.Status.Conditions = []metav1.Condition{{Type: condition.String(), Status: metav1.ConditionTrue}}
