@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,6 +45,7 @@ import (
 	"github.com/deckhouse/virtualization/test/e2e/internal/observer"
 	vmobs "github.com/deckhouse/virtualization/test/e2e/internal/observer/vm"
 	"github.com/deckhouse/virtualization/test/e2e/internal/precheck"
+	"github.com/deckhouse/virtualization/test/e2e/internal/util"
 )
 
 var _ = Describe("IPAM", Label(label.SIGCompute, precheck.NoPrecheck), func() {
@@ -159,8 +161,30 @@ var _ = Describe("IPAM", Label(label.SIGCompute, precheck.NoPrecheck), func() {
 				f.Namespace().Name,
 				vmipoption.WithTypeStatic(staticAddress),
 			)
-			err = f.CreateWithDeferredDeletion(ctx, vmipStatic)
-			Expect(err).NotTo(HaveOccurred())
+
+			eventually.UntilAssertion(func(g Gomega) {
+				ipas, err := util.ListSDNIPAddresses(ctx, f, f.Namespace().Name)
+				if k8serrors.IsNotFound(err) {
+					return
+				}
+
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(ipas.Items).To(BeEmpty(), "the sdn module should release %s", staticAddress)
+			}, framework.ShortTimeout)
+
+			// The webhook reads a cache and may see the deleted sdn IPAddress for a moment longer.
+			eventually.UntilAssertion(func(g Gomega) {
+				vmip := vmipStatic.DeepCopy()
+
+				err := f.CreateWithDeferredDeletion(ctx, vmip)
+				if err != nil && !strings.Contains(err.Error(), "is used by the IPAddress") {
+					StopTrying("create " + vmip.Name).Wrap(err).Now()
+				}
+
+				g.Expect(err).NotTo(HaveOccurred())
+
+				vmipStatic = vmip
+			}, framework.ShortTimeout)
 			WaitToBeBound(ctx, f, vmipStatic.Name)
 		})
 
