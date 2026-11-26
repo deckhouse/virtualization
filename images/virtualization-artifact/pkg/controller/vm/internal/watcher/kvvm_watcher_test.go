@@ -30,6 +30,17 @@ func kvvm(kvvmAnnotations map[string]string) *virtv1.VirtualMachine {
 	return &virtv1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Annotations: kvvmAnnotations}}
 }
 
+func withVolumes(names ...string) *virtv1.VirtualMachine {
+	volumes := make([]virtv1.Volume, 0, len(names))
+	for _, name := range names {
+		volumes = append(volumes, virtv1.Volume{Name: name})
+	}
+
+	return &virtv1.VirtualMachine{Spec: virtv1.VirtualMachineSpec{
+		Template: &virtv1.VirtualMachineInstanceTemplateSpec{Spec: virtv1.VirtualMachineInstanceSpec{Volumes: volumes}},
+	}}
+}
+
 var _ = Describe("KVVM watcher", func() {
 	DescribeTable("detects changes that require reconciling the VM",
 		func(oldKVVM, newKVVM *virtv1.VirtualMachine, expected bool) {
@@ -53,6 +64,12 @@ var _ = Describe("KVVM watcher", func() {
 		),
 		Entry("start requested",
 			kvvm(nil), kvvm(map[string]string{annotations.AnnVMStartRequested: "true"}), true,
+		),
+		Entry("volume put back to the template",
+			withVolumes(), withVolumes("vd-vd-a"), true,
+		),
+		Entry("same template volumes",
+			withVolumes("vd-vd-a"), withVolumes("vd-vd-a"), false,
 		),
 		Entry("unrelated annotation changed",
 			kvvm(map[string]string{"example.com/note": "a"}), kvvm(map[string]string{"example.com/note": "b"}), false,

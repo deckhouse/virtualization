@@ -86,5 +86,15 @@ func kvvmChanged(oldVM, newVM *virtv1.VirtualMachine) bool {
 		// the operation waits for the condition before it asks the peer.
 		oldVM.Annotations[annotations.AnnPeerMigrationVMOP] != newVM.Annotations[annotations.AnnPeerMigrationVMOP] ||
 		!equality.Semantic.DeepEqual(oldVM.Spec.RunStrategy, newVM.Spec.RunStrategy) ||
+		// status.blockDeviceRefs is built from the template volumes, not from the instance.
+		!equality.Semantic.DeepEqual(templateVolumes(oldVM), templateVolumes(newVM)) ||
 		!equality.Semantic.DeepEqual(oldVM.Status.VolumeSnapshotStatuses, newVM.Status.VolumeSnapshotStatuses)
+}
+
+func templateVolumes(kvvm *virtv1.VirtualMachine) []virtv1.Volume {
+	if kvvm.Spec.Template == nil {
+		return nil
+	}
+
+	return kvvm.Spec.Template.Spec.Volumes
 }
