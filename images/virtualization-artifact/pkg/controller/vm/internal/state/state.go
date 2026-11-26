@@ -802,6 +802,11 @@ func (s *state) nodeAffinityTermsFromUnboundPVC(ctx context.Context, kind v1alph
 			continue
 		}
 
+		// A freshly provisioned PV is Available for a moment while already reserved for another claim.
+		if ref := pv.Spec.ClaimRef; ref != nil && (ref.Name != pvc.Name || ref.Namespace != pvc.Namespace) {
+			continue
+		}
+
 		if pv.Spec.StorageClassName != storageClassName {
 			continue
 		}

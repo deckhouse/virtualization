@@ -506,6 +506,44 @@ var _ = Describe("PVNodeAffinityTerms", func() {
 		Expect(terms).To(HaveLen(2), "should have terms from 2 available PVs (not the bound one)")
 	})
 
+	It("should skip available PVs claimed by another PVC for unbound WFFC PVC", func() {
+		vm := makeVM(v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.DiskDevice, Name: "wffc-disk"})
+		vd := makeVD("wffc-disk", "pvc-wffc")
+		vd.Status.StorageClassName = "local-storage"
+		pvcWFFC := &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "pvc-wffc", Namespace: ns},
+		}
+
+		pvFree := makePV("pv-free", nodeAffinityTerm(node1))
+		pvFree.Spec.StorageClassName = "local-storage"
+		pvFree.Status.Phase = corev1.VolumeAvailable
+
+		pvOwn := makePV("pv-own", nodeAffinityTerm(node2))
+		pvOwn.Spec.StorageClassName = "local-storage"
+		pvOwn.Spec.ClaimRef = &corev1.ObjectReference{Name: "pvc-wffc", Namespace: ns}
+		pvOwn.Status.Phase = corev1.VolumeAvailable
+
+		pvForeign := makePV("pv-foreign", nodeAffinityTerm(node3))
+		pvForeign.Spec.StorageClassName = "local-storage"
+		pvForeign.Spec.ClaimRef = &corev1.ObjectReference{Name: "pvc-other", Namespace: ns}
+		pvForeign.Status.Phase = corev1.VolumeAvailable
+
+		s := buildState(vm, vd, pvcWFFC, pvFree, pvOwn, pvForeign)
+		ctx := logger.ToContext(context.TODO(), slog.Default())
+		terms, _, err := s.PVNodeAffinityTerms(ctx)
+		Expect(err).NotTo(HaveOccurred())
+
+		var nodes []string
+
+		for _, term := range terms {
+			for _, expr := range term.MatchExpressions {
+				nodes = append(nodes, expr.Values...)
+			}
+		}
+
+		Expect(nodes).To(ConsistOf(node1, node2), "a PV already claimed by another PVC is not a candidate")
+	})
+
 	It("should use VirtualDisk status storage class when PVC storage class is empty", func() {
 		vm := makeVM(v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.DiskDevice, Name: "wffc-disk"})
 		vd := makeVD("wffc-disk", "pvc-wffc")
