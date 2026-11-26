@@ -37,6 +37,7 @@ import (
 	vdbuilder "github.com/deckhouse/virtualization-controller/pkg/builder/vd"
 	vmbuilder "github.com/deckhouse/virtualization-controller/pkg/builder/vm"
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/controller/service/hotplugmigration"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 	"github.com/deckhouse/virtualization/test/e2e/eventually"
 	"github.com/deckhouse/virtualization/test/e2e/internal/framework"
@@ -241,15 +242,13 @@ func (t *cpuHotplugTest) applyCPUCoreChangeWithQuotaBlockedMigration(initialCore
 	Expect(err).NotTo(HaveOccurred())
 	err = vmopObs.WaitFor(vmopobs.BeCompleted(), framework.LongTimeout)
 	Expect(err).NotTo(HaveOccurred())
+	untilSingleHotplugMigration(ctx, t.Framework, t.VM)
+	untilCPUCoresAfterMigration(vmObs, t.VM, changedCores)
+	untilSingleHotplugMigration(ctx, t.Framework, t.VM)
 
 	eventually.SSHReadyAsRoot(t.Framework, t.VM, framework.MiddleTimeout)
 
 	By("Checking changed CPU configuration")
-
-	err = t.Framework.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(t.VM), t.VM)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(t.VM.Status.Resources.CPU.Cores).To(Equal(changedCores))
-
 	t.untilGuestCPUCount(changedCores, framework.MiddleTimeout)
 }
 
@@ -320,6 +319,9 @@ func (t *cpuHotplugTest) applyCPUCoreChange(initialCores, changedCores int, live
 		}
 
 		Expect(err).NotTo(HaveOccurred())
+		untilSingleHotplugMigration(ctx, t.Framework, t.VM)
+		untilCPUCoresAfterMigration(vmObs, t.VM, changedCores)
+		untilSingleHotplugMigration(ctx, t.Framework, t.VM)
 	} else {
 		By("Waiting until CPU configuration is applied in-place")
 
@@ -332,11 +334,6 @@ func (t *cpuHotplugTest) applyCPUCoreChange(initialCores, changedCores int, live
 	eventually.SSHReadyAsRoot(t.Framework, t.VM, framework.MiddleTimeout)
 
 	By("Checking changed CPU configuration")
-
-	err = t.Framework.Clients.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(t.VM), t.VM)
-	Expect(err).NotTo(HaveOccurred())
-	Expect(t.VM.Status.Resources.CPU.Cores).To(Equal(changedCores))
-
 	t.untilGuestCPUCount(changedCores, framework.MiddleTimeout)
 }
 
@@ -420,6 +417,49 @@ func untilHotplugMigrationVMOPCreated(ctx context.Context, f *framework.Framewor
 		"no pending workload-update migration vmop found for vm %s/%s", vm.Namespace, vm.Name)
 
 	return vmop
+}
+
+// untilCPUCoresAfterMigration waits for the cores the runtime reports after the completed migration,
+// within the window the platform gives before it migrates again, plus time for the status to arrive.
+func untilCPUCoresAfterMigration(vmObs vmobs.Observer, vm *v1alpha2.VirtualMachine, cores int) {
+	GinkgoHelper()
+
+	err := vmObs.WaitFor(haveCPUCores(cores), hotplugmigration.SettleTimeout+30*time.Second)
+	Expect(err).NotTo(HaveOccurred(), "VM %s/%s should report %d cores after the live migration", vm.Namespace, vm.Name, cores)
+}
+
+// untilSingleHotplugMigration waits for the hotplug VMOP to complete (its phase lags behind the VM)
+// and fails if the platform had to migrate again (see hotplugmigration.SettleTimeout).
+func untilSingleHotplugMigration(ctx context.Context, f *framework.Framework, vm *v1alpha2.VirtualMachine) {
+	GinkgoHelper()
+
+	Eventually(func(g Gomega) {
+		vmops, err := f.VirtClient().VirtualMachineOperations(vm.Namespace).List(ctx, metav1.ListOptions{})
+		g.Expect(err).NotTo(HaveOccurred())
+
+		var (
+			got   []string
+			phase v1alpha2.VMOPPhase
+		)
+
+		for _, vmop := range vmops.Items {
+			if vmop.Spec.VirtualMachine != vm.Name {
+				continue
+			}
+
+			if _, ok := vmop.Annotations[annotations.AnnVMOPWorkloadUpdateHotplugResourcesSum]; ok {
+				got = append(got, fmt.Sprintf("%s=%s", vmop.Name, vmop.Status.Phase))
+				phase = vmop.Status.Phase
+			}
+		}
+
+		if len(got) > 1 {
+			StopTrying(fmt.Sprintf("VM %s/%s should apply the CPU change with one hotplug migration, got %v", vm.Namespace, vm.Name, got)).Now()
+		}
+
+		g.Expect(got).To(HaveLen(1), "VM %s/%s should apply the CPU change with one hotplug migration, got %v", vm.Namespace, vm.Name, got)
+		g.Expect(phase).To(Equal(v1alpha2.VMOPPhaseCompleted), "VM %s/%s hotplug migration should be completed, got %v", vm.Namespace, vm.Name, got)
+	}).WithTimeout(framework.LongTimeout).WithPolling(framework.PollingInterval).Should(Succeed())
 }
 
 // haveCPUCores reports the VM status carries exactly the given core count.
