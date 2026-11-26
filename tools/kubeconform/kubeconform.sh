@@ -76,6 +76,8 @@ if [[ ! -d schemas ]]; then
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/4a9b5fc21f29c4310e3739508a066dd43a87d681/modules/200-operator-prometheus/crds/internal/prometheusrules.yaml
   echo "  NodeGroupConfiguration"
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/main/modules/040-node-manager/crds/nodegroupconfiguration.yaml
+  echo "  RegistryUpstream"
+  curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/main/modules/038-registry/crds/registryupstream.yaml
   echo "  Certificate"
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/main/modules/101-cert-manager/crds/cert-manager/cert-manager.io_certificates.yaml
   echo "  GrafanaDashboardDefinition"

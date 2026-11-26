@@ -7,6 +7,7 @@
     {{- $password :=  printf "%s:%s" $authUser (printf "%s" $authPass | b64dec) | b64enc }}
     {{- $registry := include "dvcr.get_registry" (list .) }}
     {{- $endpoint := .Values.virtualization.internal.dvcr.serviceIP }}
+    {{- $upstreamEnabled := eq (include "dvcr.registryUpstreamEnabled" .) "true" }}
 
 apiVersion: deckhouse.io/v1alpha1
 kind: NodeGroupConfiguration
@@ -29,7 +30,30 @@ spec:
     # See the License for the specific language governing permissions and
     # limitations under the License.
 
-    {{ "{{- if and (eq .cri \"Containerd\") (not ((.registry).registryModuleEnable)) }}" }}
+    {{- /*
+      The platform routes nodes to DVCR when it accepts RegistryUpstream virtualization-dvcr:
+      - containerd v2 and nodes with the registry agent: registry.d;
+      - containerd v1 without the registry module: inline in config.toml (step 032).
+      Until the platform accepts the object, this step keeps the containerd v1 config.
+    */}}
+    {{- if $upstreamEnabled }}
+    {{ printf "{{- $dvcrRouted := or ((.registry).registryModuleEnable) (ne .cri %q) (hasKey (((.registry).inlineUpstreams) | default dict) %q) }}" "Containerd" $registry }}
+    {{- else }}
+    {{ "{{- $dvcrRouted := false }}" }}
+    {{- end }}
+
+    {{ "{{- if $dvcrRouted }}" }}
+
+    rm -f /etc/containerd/conf.d/dvcr.toml
+    rm -f /etc/containerd/conf.d/dvcr-ca.crt
+
+    {{ "{{- if (.registry).agent }}" }}
+    # A host directory takes precedence over the agent's _default and would bypass the agent.
+    rm -rf "/etc/containerd/registry.d/{{ $registry }}"
+    rm -rf "/etc/containerd/certs.d/{{ $registry }}"
+    {{ "{{- end }}" }}
+
+    {{ "{{- else if and (eq .cri \"Containerd\") (not ((.registry).registryModuleEnable)) }}" }}
 
     bb-event-on 'registry-ca-changed' '_restart_containerd'
     bb-event-on 'containerd-config-changed' '_restart_containerd'
@@ -58,7 +82,11 @@ spec:
               endpoint = ["https://{{ $endpoint }}"]
     EOF
 
-    {{- if $registry }}
+    {{- /*
+      Without RegistryUpstream, remove the containerd v2 host directories: containerd v1 does not read them.
+      With RegistryUpstream, keep them: nodelet writes registry.d/<dvcr>.
+    */}}
+    {{- if and $registry (not $upstreamEnabled) }}
     rm -rf "/etc/containerd/registry.d/{{ $registry }}"
     rm -rf "/etc/containerd/certs.d/{{ $registry }}"
     {{- end }}

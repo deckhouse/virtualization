@@ -1,0 +1,19 @@
+{{- if and (eq (include "dvcr.registryUpstreamEnabled" .) "true") (ne (dig "dvcr" "serviceIP" "" .Values.virtualization.internal) "") }}
+---
+apiVersion: deckhouse.io/v1alpha1
+kind: RegistryUpstream
+metadata:
+  name: virtualization-dvcr
+  {{- include "helm_lib_module_labels" (list . (dict "app" "dvcr" )) | nindent 2 }}
+spec:
+  match: {{ include "dvcr.get_registry" (list .) }}
+  upstream:
+    scheme: HTTPS
+    host: {{ .Values.virtualization.internal.dvcr.serviceIP | quote }}
+    ca: |
+      {{- printf "%s" .Values.virtualization.internal.dvcr.cert.ca | nindent 6 }}
+    {{- /* Nodes only pull images; use the pull-only node-puller credential. */}}
+    auth:
+      username: node-puller
+      password: {{ printf "%s" .Values.virtualization.internal.dvcr.passwordRO | b64dec | quote }}
+{{- end }}

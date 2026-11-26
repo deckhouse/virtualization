@@ -122,4 +122,19 @@ strategy:
 {{- printf "dvcr.d8-%s.svc" $context.Chart.Name }}
 {{- end -}}
 
+{{- /*
+  Nodes reach DVCR through a RegistryUpstream since Deckhouse 1.78, which applies it on nodes
+  without the registry agent too. Before 1.78 the CRD may exist, but the object reaches no node.
+*/ -}}
+{{- define "dvcr.registryUpstreamEnabled" -}}
+  {{- $api := "deckhouse.io/v1alpha1/RegistryUpstream" -}}
+  {{- if or (.Values.global.discovery.apiVersions | has $api) (.Capabilities.APIVersions.Has $api) -}}
+    {{- $raw := (.Values.global).deckhouseVersion | default "dev" | toString -}}
+    {{- $mm := regexFind "^v?[0-9]+[.][0-9]+" $raw -}}
+    {{- if or (not $mm) (semverCompare ">= 1.78" (printf "%s.0" $mm)) -}}
+true
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+
 
