@@ -85,6 +85,7 @@ func kvvmChanged(oldVM, newVM *virtv1.VirtualMachine) bool {
 		// The marks of a move lock the VM and show in its MovedToPeer and ReceivingFromPeer conditions;
 		// the operation waits for the condition before it asks the peer.
 		oldVM.Annotations[annotations.AnnPeerMigrationVMOP] != newVM.Annotations[annotations.AnnPeerMigrationVMOP] ||
+		oldVM.Annotations[annotations.AnnRecommendationOverride] != newVM.Annotations[annotations.AnnRecommendationOverride] ||
 		!equality.Semantic.DeepEqual(oldVM.Spec.RunStrategy, newVM.Spec.RunStrategy) ||
 		// status.blockDeviceRefs is built from the template volumes, not from the instance.
 		!equality.Semantic.DeepEqual(templateVolumes(oldVM), templateVolumes(newVM)) ||
