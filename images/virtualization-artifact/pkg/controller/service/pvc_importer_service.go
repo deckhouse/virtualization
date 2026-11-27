@@ -474,7 +474,7 @@ func (s *PVCImporterService) ensureSupplements(ctx context.Context, target *core
 		}
 
 		scope := []registrytoken.Access{repoAccess(s.dvcrSettings.RepoPath(source.Registry.URL), "pull")}
-		if err := authCopier.CreateScopedTokenCDI(ctx, s.client, s.dvcrSettings.TokenSigner, scope); err != nil {
+		if err := authCopier.CreateScopedTokenForPVCImporter(ctx, s.client, s.dvcrSettings.TokenSigner, scope); err != nil {
 			return fmt.Errorf("create scoped dvcr auth secret: %w", err)
 		}
 	}

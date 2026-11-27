@@ -44,7 +44,7 @@ const scopedTokenExpiryAnnotation = "dvcr.deckhouse.io/scoped-token-expires-at"
 const scopedTokenRefreshThreshold = time.Hour
 
 // AuthSecret copies auth credentials from the source Secret into
-// Destination Secret and ensure its data is CDI compatible:
+// Destination Secret in the accessKeyId/secretKey format:
 // type: Opaque
 // data:
 //
@@ -56,11 +56,11 @@ type AuthSecret struct {
 	Secret
 }
 
-// CreateScopedTokenCDI mints a scoped DVCR token for access and stores it in a
-// CDI-compatible Opaque Secret (accessKeyId/secretKey). The importer Pod
+// CreateScopedTokenForPVCImporter mints a scoped DVCR token for access and stores it
+// in an Opaque Secret (accessKeyId/secretKey) for the PVC importer. The importer Pod
 // authenticates to DVCR with a credential scoped to exactly the repositories in
 // access, instead of the shared read-write credential.
-func (a AuthSecret) CreateScopedTokenCDI(ctx context.Context, client client.Client, signer *registrytoken.Signer, access []registrytoken.Access) error {
+func (a AuthSecret) CreateScopedTokenForPVCImporter(ctx context.Context, client client.Client, signer *registrytoken.Signer, access []registrytoken.Access) error {
 	return a.ensureScopedToken(ctx, client, signer, access, func(raw string) (map[string][]byte, corev1.SecretType, error) {
 		return map[string][]byte{
 			"accessKeyId": []byte(ScopedTokenUsername),
@@ -117,6 +117,11 @@ func (a AuthSecret) ensureScopedToken(ctx context.Context, client client.Client,
 	if createErr := client.Create(ctx, secret); createErr != nil {
 		if !k8serrors.IsAlreadyExists(createErr) {
 			return createErr
+		}
+
+		// The lookup missed a secret another reconcile has just created with a fresh token.
+		if existing.ResourceVersion == "" {
+			return nil
 		}
 
 		existing.Data = secret.Data

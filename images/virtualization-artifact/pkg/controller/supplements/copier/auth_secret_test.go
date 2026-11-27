@@ -29,10 +29,13 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/deckhouse/virtualization-controller/pkg/dvcr/registrytoken"
 )
@@ -78,7 +81,7 @@ var _ = Describe("Scoped token secret refresh", func() {
 
 	It("creates the secret with an expiry annotation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		Expect(authSecret().CreateScopedTokenCDI(ctx, c, signer, access)).To(Succeed())
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
 
 		got := &corev1.Secret{}
 		Expect(c.Get(ctx, dest, got)).To(Succeed())
@@ -86,14 +89,36 @@ var _ = Describe("Scoped token secret refresh", func() {
 		Expect(got.Annotations).To(HaveKey(scopedTokenExpiryAnnotation))
 	})
 
+	It("keeps a secret another reconcile created after the lookup missed it", func() {
+		created := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: dest.Name, Namespace: dest.Namespace}}
+		missed := false
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(created).WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if !missed {
+					missed = true
+
+					return k8serrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+				}
+
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
+
+		got := &corev1.Secret{}
+		Expect(c.Get(ctx, dest, got)).To(Succeed())
+		Expect(got.Annotations).NotTo(HaveKey(scopedTokenExpiryAnnotation))
+	})
+
 	It("does not re-mint while the token is still fresh", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		Expect(authSecret().CreateScopedTokenCDI(ctx, c, signer, access)).To(Succeed())
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
 
 		first := &corev1.Secret{}
 		Expect(c.Get(ctx, dest, first)).To(Succeed())
 
-		Expect(authSecret().CreateScopedTokenCDI(ctx, c, signer, access)).To(Succeed())
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
 
 		second := &corev1.Secret{}
 		Expect(c.Get(ctx, dest, second)).To(Succeed())
@@ -102,7 +127,7 @@ var _ = Describe("Scoped token secret refresh", func() {
 
 	It("re-mints when the token is close to expiring", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).Build()
-		Expect(authSecret().CreateScopedTokenCDI(ctx, c, signer, access)).To(Succeed())
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
 
 		stale := &corev1.Secret{}
 		Expect(c.Get(ctx, dest, stale)).To(Succeed())
@@ -111,7 +136,7 @@ var _ = Describe("Scoped token secret refresh", func() {
 		stale.Annotations[scopedTokenExpiryAnnotation] = time.Now().Add(time.Minute).Format(time.RFC3339)
 		Expect(c.Update(ctx, stale)).To(Succeed())
 
-		Expect(authSecret().CreateScopedTokenCDI(ctx, c, signer, access)).To(Succeed())
+		Expect(authSecret().CreateScopedTokenForPVCImporter(ctx, c, signer, access)).To(Succeed())
 
 		after := &corev1.Secret{}
 		Expect(c.Get(ctx, dest, after)).To(Succeed())
