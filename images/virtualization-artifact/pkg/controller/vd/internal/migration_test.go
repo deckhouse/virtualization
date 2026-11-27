@@ -263,6 +263,30 @@ var _ = Describe("MigrationHandler", func() {
 			})
 		})
 
+		Context("when the mounting VM is already deleted", func() {
+			BeforeEach(func() {
+				vd.Status.Conditions = []metav1.Condition{
+					{
+						Type:   vdcondition.InUseType.String(),
+						Status: metav1.ConditionTrue,
+						Reason: vdcondition.AttachedToVirtualMachine.String(),
+					},
+				}
+				vd.Status.AttachedToVirtualMachines = []v1alpha2.AttachedVirtualMachine{
+					{
+						Name:    "deleted-vm",
+						Mounted: true,
+					},
+				}
+			})
+
+			It("should return none without an error", func() {
+				action, err := migrationHandler.getAction(ctx, vd, log)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(action).To(Equal(none))
+			})
+		})
+
 		Context("when storage class has changed", func() {
 			BeforeEach(func() {
 				vd.Status.Conditions = []metav1.Condition{

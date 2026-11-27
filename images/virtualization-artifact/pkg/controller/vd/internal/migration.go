@@ -236,6 +236,9 @@ func (h MigrationHandler) getAction(ctx context.Context, vd *v1alpha2.VirtualDis
 				log.Info("VirtualMachine is not found, but the VirtualDisk is migrating. Will be reverted.")
 				return revert, nil
 			}
+
+			// The VM is deleted while the disk status still names it; the VM watcher requeues the disk on the deletion.
+			return none, nil
 		}
 
 		return none, err
