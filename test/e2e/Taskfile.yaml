@@ -30,8 +30,26 @@ tasks:
         # Prechecks are executed in e2e_test.go SynchronizedBeforeSuite based on labels from this report
         ./scripts/precheck-prepare.sh
 
+  prepare:
+    desc: "Freeze every ModulePullOverride and put the module build TAG on the cluster"
+    deps:
+      - kubectl
+      - d8
+    requires:
+      vars: [TAG]
+    cmds:
+      - ./scripts/module.sh prepare "{{.TAG}}"
+
+  restore:
+    desc: "Unfreeze every ModulePullOverride and put the module build TAG on the cluster (default: the current tag)"
+    deps:
+      - kubectl
+      - d8
+    cmds:
+      - ./scripts/module.sh restore "{{.TAG}}"
+
   run:
-    desc: "Run e2e tests in parallel (SEQUENTIAL=true for sequential mode, PROCS to override --procs)"
+    desc: "Run e2e tests in parallel (SEQUENTIAL=true for sequential mode, PROCS to override --procs, TAG to test a module build: prepare, run, restore)"
     deps:
       - kubectl
       - d8
@@ -40,6 +58,9 @@ tasks:
       SEQUENTIAL: '{{.SEQUENTIAL | default "false"}}'
       PROCS: '{{.PROCS | default "24"}}'
     cmds:
+      # Before prepare: a prepare that fails after the freeze is undone too.
+      - defer: '[ -z "{{.TAG}}" ] || ./scripts/module.sh restore'
+      - '[ -z "{{.TAG}}" ] || ./scripts/module.sh prepare "{{.TAG}}"'
       - |
         {{if .STORAGE_CLASS_NAME -}}STORAGE_CLASS_NAME="{{.STORAGE_CLASS_NAME}}" {{end -}}go tool ginkgo -v \
           {{if ne .SEQUENTIAL "true" -}}

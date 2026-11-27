@@ -106,6 +106,27 @@ SEQUENTIAL=true task run
 
 `task runp` is deprecated and is just an alias for `task run`.
 
+### Test a module build
+
+`task run` without `TAG` tests the module that is on the cluster now and does not change it.
+To test a build of the module, give its image tag:
+
+```bash
+crane auth login dev-registry.deckhouse.io
+task run TAG=mr123
+```
+
+The cluster must get the module through the `virtualization` ModulePullOverride. `task run TAG=...` runs three steps:
+
+1. `task prepare TAG=...` freezes every ModulePullOverride of the cluster (`scanInterval: 24h`), puts the build on
+   the cluster and waits until the cluster is stable. A new build of any module does not replace it during the run.
+2. The tests.
+3. `task restore` removes the `scanInterval` of every ModulePullOverride: they follow their tags again with the
+   default interval of 15 seconds. It runs also when the tests fail. The module stays on the tested build.
+
+If a run is interrupted, run `task restore`, or start the next run: `prepare` removes the freeze first.
+A freeze that nobody removed ends by itself after 24 hours. `task restore TAG=main` also puts the module back on `main`.
+
 ### Debugging options
 
 - Use the FOCUS environment variable to run a specific test.
