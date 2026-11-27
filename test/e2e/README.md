@@ -9,9 +9,7 @@ Some utilities should be installed to run e2e tests:
 - task (https://taskfile.dev)
 - kubectl (https://kubernetes.io/docs/tasks/tools/#kubectl)
 - d8 (https://github.com/deckhouse/deckhouse-cli/releases)
-- ginkgo
-  - Download from https://github.com/onsi/ginkgo
-  - Or just run `go install github.com/onsi/ginkgo/v2/ginkgo@$(go list -f '{{.Version}}' -m github.com/onsi/ginkgo/v2)`
+- go: `task run` calls ginkgo with `go tool ginkgo`, the version is pinned in `go.mod`
 
 ### Deckhouse cluster
 

@@ -30,23 +30,6 @@ require_env() {
   fi
 }
 
-# Echoes the registry host parsed from a base64-encoded dockerconfigjson.
-registry_host_from_docker_cfg() {
-  local docker_cfg="$1"
-  base64 -d <<< "$docker_cfg" | jq -r '.auths | to_entries[0].key'
-}
-
-# Echoes the modules repo path for a given registry host.
-# dev registries serve modules under sys/deckhouse-oss, stage/prod under deckhouse/ee.
-modules_repo_for_registry() {
-  local registry="$1"
-  if [[ "$registry" =~ dev- ]]; then
-    printf '%s/sys/deckhouse-oss/modules' "$registry"
-  else
-    printf '%s/deckhouse/ee/modules' "$registry"
-  fi
-}
-
 # Echoes the feature gates a release accepts, one per line. The module bundle
 # carries openapi/config-values.yaml, and its enum is the very schema the
 # ModuleConfig of that release is validated against - so every release states
@@ -151,76 +134,6 @@ moduleconfig_writable() {
     fi
   done
 
-  return 1
-}
-
-# Echoes images_digests.json packaged in the module image of a given release.
-# Usage: module_images_digests <module_source> <release>
-module_images_digests() {
-  local module_source="$1"
-  local release="$2"
-
-  crane export "${module_source}/virtualization:${release}" - | tar -Oxf - images_digests.json
-}
-
-# Reads a manifest from stdin and applies it with retries.
-# Usage: kubectl_apply_with_retry [count] [delay] [diag_fn]
-# diag_fn is an optional function name invoked on each failed attempt.
-kubectl_apply_with_retry() {
-  local count="${1:-12}"
-  local delay="${2:-10}"
-  local diag_fn="${3:-}"
-  local manifest i
-  manifest="$(mktemp)"
-  # shellcheck disable=SC2064 # expand manifest path now so the RETURN trap cleans the right file
-  trap "rm -f '${manifest}'" RETURN
-  cat > "$manifest"
-
-  for ((i = 1; i <= count; i++)); do
-    echo "[INFO] kubectl apply attempt ${i}/${count}"
-    if kubectl apply -f "$manifest"; then
-      return 0
-    fi
-
-    if [ "$i" -lt "$count" ]; then
-      echo "[WARN] kubectl apply failed, retrying in ${delay}s..."
-      if [ -n "$diag_fn" ]; then
-        "$diag_fn" || true
-      fi
-      sleep "$delay"
-    fi
-  done
-
-  echo "[ERROR] kubectl apply failed after ${count} attempts" >&2
-  if [ -n "$diag_fn" ]; then
-    "$diag_fn" || true
-  fi
-  return 1
-}
-
-# Runs a command with retries. Handy for wrapping "kubectl wait"/"rollout status"
-# calls that abort early on transient API errors (e.g. "etcdserver: request timed
-# out") instead of honoring their own --timeout.
-# Usage: run_with_retry [count] [delay] cmd [args...]
-run_with_retry() {
-  local count="${1:-3}"
-  local delay="${2:-15}"
-  shift 2
-  local i
-
-  for ((i = 1; i <= count; i++)); do
-    echo "[INFO] attempt ${i}/${count}: $*"
-    if "$@"; then
-      return 0
-    fi
-
-    if [ "$i" -lt "$count" ]; then
-      echo "[WARN] command failed, retrying in ${delay}s..."
-      sleep "$delay"
-    fi
-  done
-
-  echo "[ERROR] command failed after ${count} attempts: $*" >&2
   return 1
 }
 

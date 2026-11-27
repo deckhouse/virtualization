@@ -17,9 +17,9 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=.github/scripts/bash/e2e/common.sh
+# shellcheck source=test/e2e/scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
-# shellcheck source=.github/scripts/bash/e2e/deckhouse.sh
+# shellcheck source=test/e2e/scripts/deckhouse.sh
 source "${SCRIPT_DIR}/deckhouse.sh"
 
 debug_output() {
@@ -27,33 +27,27 @@ debug_output() {
 
   echo "[ERROR] Virtualization module deploy failed"
   echo "[DEBUG] Show describe virtualization module"
-  echo "::group::describe virtualization module"
+  echo "[DEBUG] describe virtualization module"
   kubectl describe modules virtualization || true
-  echo "::endgroup::"
   echo "[DEBUG] Show namespace d8-virtualization"
   kubectl get ns d8-virtualization || true
   echo "[DEBUG] Show pods in namespace d8-virtualization"
   kubectl -n d8-virtualization get pods || true
   echo "[DEBUG] Show dvcr info"
-  echo "::group::dvcr pod describe"
+  echo "[DEBUG] dvcr pod describe"
   kubectl -n d8-virtualization describe pod -l app=dvcr || true
-  echo "::endgroup::"
   echo " "
-  echo "::group::dvcr pod yaml"
+  echo "[DEBUG] dvcr pod yaml"
   kubectl -n d8-virtualization get pods -l app=dvcr -o yaml || true
-  echo "::endgroup::"
   echo " "
-  echo "::group::dvcr deployment yaml"
+  echo "[DEBUG] dvcr deployment yaml"
   kubectl -n d8-virtualization get deployment -l app=dvcr -o yaml || true
-  echo "::endgroup::"
   echo " "
-  echo "::group::dvcr deployment describe"
+  echo "[DEBUG] dvcr deployment describe"
   kubectl -n d8-virtualization describe deployment -l app=dvcr || true
-  echo "::endgroup::"
   echo " "
-  echo "::group::dvcr service yaml"
+  echo "[DEBUG] dvcr service yaml"
   kubectl -n d8-virtualization get service -l app=dvcr -o yaml || true
-  echo "::endgroup::"
   echo " "
   echo "[DEBUG] Show pvc in namespace d8-virtualization"
   kubectl get pvc -n d8-virtualization || true
@@ -65,20 +59,17 @@ debug_output() {
   echo "[DEBUG] Show cluster node yaml and describe"
   nodes="$(kubectl get no -o jsonpath='{range .items[?(@.metadata.name)]}{.metadata.name}{"\n"}{end}')"
   for node in $nodes; do
-    echo "::group::show cluster node ${node} yaml"
+    echo "[DEBUG] show cluster node ${node} yaml"
     kubectl get node "$node" -o yaml
-    echo "::endgroup::"
-    echo "::group::show cluster node ${node} describe"
+    echo "[DEBUG] show cluster node ${node} describe"
     kubectl describe node "$node"
-    echo "::endgroup::"
   done
 
   echo "[DEBUG] Show queue (first 25 lines)"
   d8 s queue list | head -n 25 || echo "[WARNING] Failed to retrieve list queue"
   echo "[DEBUG] Show deckhouse logs"
-  echo "::group::deckhouse logs"
+  echo "[DEBUG] deckhouse logs"
   d8 s logs | tail -n 100
-  echo "::endgroup::"
 }
 
 virtualization_ready() {
@@ -145,52 +136,15 @@ virt_handler_ready() {
     echo "[INFO] Wait ${time_wait}s virt-handler pods are ready (attempt ${i}/${count})"
     if (( i % 5 == 0 )); then
       echo "[DEBUG] Show pods in namespace d8-virtualization"
-      echo "::group::virtualization pods"
+      echo "[DEBUG] virtualization pods"
       kubectl -n d8-virtualization get pods || echo "[WARNING] No pods in virtualization namespace found"
-      echo "::endgroup::"
       echo "[DEBUG] Show cluster nodes"
-      echo "::group::cluster nodes"
+      echo "[DEBUG] cluster nodes"
       kubectl get node || echo "[WARNING] Failed to get cluster nodes"
-      echo "::endgroup::"
     fi
     sleep "$time_wait"
   done
 
   debug_output
   return 1
-}
-
-enable_maintenance_mode() {
-  if [ "$#" -ne 1 ]; then
-    echo "[ERROR] Usage: enable_maintenance_mode <storage-type>" >&2
-    return 1
-  fi
-
-  local storage_type="$1"
-
-  echo "[INFO] Switch virtualization module to maintenance mode"
-  kubectl patch mc virtualization --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-
-  case "${storage_type}" in
-  replicated)
-    echo "[INFO] Switch sds-replicated-volume module to maintenance mode"
-    kubectl patch mc sds-replicated-volume --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-    ;;
-  nfs)
-    echo "[INFO] Switch csi-nfs module to maintenance mode"
-    kubectl patch mc csi-nfs --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-    ;;
-  ceph)
-    echo "[INFO] Switch sds-elastic and csi-ceph modules to maintenance mode"
-    kubectl patch mc sds-elastic --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-    kubectl patch mc csi-ceph --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-    ;;
-  local)
-    echo "[INFO] Switch sds-local-volume module to maintenance mode"
-    kubectl patch mc sds-local-volume --type merge --patch '{"spec":{"maintenance":"NoResourceReconciliation"}}'
-    ;;
-  *)
-    echo "[INFO] No storage module maintenance mode patch for storage type: ${storage_type}"
-    ;;
-  esac
 }

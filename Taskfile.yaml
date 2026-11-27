@@ -33,9 +33,7 @@ includes:
 
 vars:
   deckhouse_lib_helm_ver: 1.72.0
-  TRIVY_VERSION: 0.55.0
   target: ""
-  VALIDATION_FILES: "tools/validation/{main,messages,diff,no_cyrillic,doc_changes}.go"
   CHANGELOG_TOOL: "tools/changelog"
   RELEASE_NOTES_TOOL: "tools/releasenotes"
 
@@ -86,7 +84,7 @@ tasks:
       - test -n "{{.JSON}}" || (echo "JSON=... is required"; exit 1)
       - test -n "{{.DESCRIBE}}" || (echo "DESCRIBE=... is required"; exit 1)
       - >-
-        python3 .github/scripts/python/e2e_report/charts.py slowest
+        python3 .gitlab/ci/scripts/python/e2e_report/charts.py slowest
         --json "{{.JSON}}"
         --describe "{{.DESCRIBE}}" --out-dir "{{.OUT_DIR}}/charts"
 
@@ -100,7 +98,7 @@ tasks:
     cmds:
       - mkdir -p "{{.OUT_DIR}}" "{{.REPORTS_DIR}}"
       - >-
-        python3 .github/scripts/python/e2e_report/charts.py top
+        python3 .gitlab/ci/scripts/python/e2e_report/charts.py top
         --reports-dir "{{.REPORTS_DIR}}"
         --out-dir "{{.OUT_DIR}}/charts"
         --top-n "{{.TOP_N}}"
@@ -201,7 +199,6 @@ tasks:
       - task: lint:doc-ru
       - task: lint:prettier:yaml
       - task: lint:shellcheck
-      - task: lint:actionlint
       - task: virtualization-controller:dvcr:lint
       - task: virtualization-controller:lint
 
@@ -212,14 +209,14 @@ tasks:
         set -e
         # The scripts of the pipeline live under .gitlab/ci/scripts/bash, so
         # lint:shellcheck points directly at that folder (no find scan).
-        EXPLICIT=".github/scripts/bash/e2e/*.sh
-        .gitlab/ci/scripts/bash/*.sh
+        EXPLICIT=".gitlab/ci/scripts/bash/*.sh
+        .gitlab/ci/scripts/bash/check-and-rebuild/*.sh
         .gitlab/ci/scripts/bash/e2e/*.sh
         .gitlab/ci/scripts/bash/lib/*.sh
+        .gitlab/scripts/*.sh
         test/e2e/scripts/*.sh
         api/scripts/update-codegen.sh
-        images/virtualization-artifact/hack/args.sh
-        images/virtualization-artifact/hack/dlv.sh"
+        images/virtualization-artifact/hack/args.sh"
         EXPANDED="$(for f in $EXPLICIT; do [ -f "$f" ] && echo "$f"; done | sort -u)"
         if [ -z "$EXPANDED" ]; then
           echo "No shell scripts found to lint."; exit 0
@@ -234,18 +231,6 @@ tasks:
           shellcheck \
           $EXPANDED
         echo "==> shellcheck: no issues found"
-
-  lint:actionlint:
-    desc: "Run actionlint for E2E GitHub workflows."
-    cmds:
-      - |
-        docker run --rm \
-          -v "$PWD:/repo" \
-          -w /repo \
-          rhysd/actionlint:1.7.7 \
-          -color \
-          -shellcheck= \
-          .github/workflows/e2e*.yml
 
   lint:doc-ru:
     desc: "Check the correspondence between description fields in the original crd and the Russian language version"

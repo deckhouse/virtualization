@@ -28,8 +28,8 @@
 
 set -Eeuo pipefail
 
-SCRIPTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.github/scripts/bash/e2e" && pwd)"
-# shellcheck source=.github/scripts/bash/e2e/wait-virtualization-ready.sh
+SCRIPTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=test/e2e/scripts/wait-virtualization-ready.sh
 source "${SCRIPTS_DIR}/wait-virtualization-ready.sh"
 
 export DEV_MODULE_SOURCE="${DEV_MODULE_SOURCE:-dev-registry.deckhouse.io/sys/deckhouse-oss/modules}"

@@ -37,10 +37,10 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=.github/scripts/bash/e2e/common.sh
+# shellcheck source=test/e2e/scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
 # Sourced for virtualization_ready and virt_handler_ready, used after the patch.
-# shellcheck source=.github/scripts/bash/e2e/wait-virtualization-ready.sh
+# shellcheck source=test/e2e/scripts/wait-virtualization-ready.sh
 source "${SCRIPT_DIR}/wait-virtualization-ready.sh"
 
 if [ "$#" -eq 0 ]; then
@@ -51,14 +51,10 @@ fi
 require_env DEV_MODULE_SOURCE
 # shellcheck disable=SC2153,SC2154 # set in the workflow, checked by require_env above
 dev_module_source="${DEV_MODULE_SOURCE}"
-# GitLab's shell executor cannot reopen /dev/stdout (EACCES), so without a
-# step summary the section goes to a temp file dumped into the job log at exit.
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  summary_file="${GITHUB_STEP_SUMMARY}"
-else
-  summary_file="$(mktemp)"
-  trap 'cat "${summary_file}"; rm -f "${summary_file}"' EXIT
-fi
+# GitLab's shell executor cannot reopen /dev/stdout (EACCES), so the summary
+# goes to a temp file dumped into the job log at exit.
+summary_file="$(mktemp)"
+trap 'cat "${summary_file}"; rm -f "${summary_file}"' EXIT
 
 wanted="$(virtualization_feature_gates "${dev_module_source}" "$@")"
 echo "[INFO] Releases: $*"
@@ -112,7 +108,7 @@ while IFS= read -r gate; do
   fi
 
   echo "[WARN] Feature gate ${gate} is not admitted by the cluster, dropping it: ${error}"
-  echo "::warning title=Feature gate ${gate} was dropped::${error}"
+  echo "[WARN] Feature gate ${gate} was dropped: ${error}"
   dropped_rows="${dropped_rows}- \`${gate}\`: ${error}"$'\n'
 done <<< "${wanted}"
 

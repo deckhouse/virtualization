@@ -34,15 +34,15 @@ git rev-parse --show-toplevel
 After selecting suites in `fzf`, the script prints the command and asks for an action:
 
 ```text
-Action: [Enter] done, [r]un once, [n] repeat, [c]opy:
+Action: [Enter] run once, [n] repeat, [c]opy, [q]uit:
 ```
 
 Actions:
 
-- `Enter` — only print the command.
-- `r` — run each selected suite once.
+- `Enter` — run each selected suite once.
 - `n` — ask for a repeat count and run each selected suite that many times.
 - `c` — copy the printed command to the clipboard.
+- `q` — quit, only print the command.
 
 ## Options
 

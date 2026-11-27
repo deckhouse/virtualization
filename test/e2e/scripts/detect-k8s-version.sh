@@ -17,15 +17,8 @@
 set -Eeuo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=.github/scripts/bash/e2e/common.sh
+# shellcheck source=test/e2e/scripts/common.sh
 source "${SCRIPT_DIR}/common.sh"
-
-if [ "$#" -ne 1 ]; then
-  echo "[ERROR] Usage: $0 <github-output>" >&2
-  exit 1
-fi
-
-github_output="$1"
 
 version_json="$(kubectl version -o json)"
 server_version="$(echo "${version_json}" | jq -r '.serverVersion.gitVersion')"
@@ -33,7 +26,7 @@ server_major="$(echo "${version_json}" | jq -r '.serverVersion.major' | tr -cd '
 server_minor="$(echo "${version_json}" | jq -r '.serverVersion.minor' | tr -cd '0-9')"
 
 if [[ -z "${server_major}" || -z "${server_minor}" ]]; then
-  echo "[ERROR] Failed to parse Kubernetes server version: ${server_version}"
+  echo "[ERROR] Failed to parse Kubernetes server version: ${server_version}" >&2
   exit 1
 fi
 
@@ -57,19 +50,18 @@ fi
 
 if (( server_major > 1 || (server_major == 1 && server_minor >= 34) )) && [[ "${usb_capable_os}" == "true" ]]; then
   usb_supported=true
-  echo "[INFO] Kubernetes server version ${server_version} supports USB E2E tests"
+  echo "[INFO] Kubernetes server version ${server_version} supports USB E2E tests" >&2
 else
   label_filter="!usb-precheck"
   if [[ "${usb_capable_os}" != "true" ]]; then
-    echo "[INFO] Node OS lacks the USB gadget subsystem (RED OS / ALT); USB E2E tests disabled"
+    echo "[INFO] Node OS lacks the USB gadget subsystem (RED OS / ALT); USB E2E tests disabled" >&2
   else
-    echo "[INFO] Kubernetes server version ${server_version} does not support USB E2E tests"
+    echo "[INFO] Kubernetes server version ${server_version} does not support USB E2E tests" >&2
   fi
-  echo "[INFO] USB-labeled specs will be excluded with label filter: ${label_filter}"
+  echo "[INFO] USB-labeled specs will be excluded with label filter: ${label_filter}" >&2
 fi
 
-{
-  echo "server-version=${server_version}"
-  echo "usb-supported=${usb_supported}"
-  echo "label-filter=${label_filter}"
-} >> "${github_output}"
+# The caller evals this output.
+printf 'export SERVER_K8S_VERSION=%q\n' "${server_version}"
+printf 'export USB_SUPPORTED=%q\n' "${usb_supported}"
+printf 'export LABELS=%q\n' "${label_filter}"
