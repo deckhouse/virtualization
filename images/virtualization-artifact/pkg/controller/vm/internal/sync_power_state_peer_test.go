@@ -35,7 +35,7 @@ import (
 var _ = Describe("Peer power-state handoff", func() {
 	const noReceiver intvirtv1alpha1.VirtualMachineReceiverPhase = ""
 	DescribeTable("normalizes strategy only after ordinary power management resumes",
-		func(phase virtv1.VirtualMachineInstancePhase, deleting, marked bool,
+		func(phase virtv1.VirtualMachineInstancePhase, deleting, marked, migrationTarget bool,
 			receiverPhase intvirtv1alpha1.VirtualMachineReceiverPhase,
 			initial, expected virtv1.VirtualMachineRunStrategy,
 		) {
@@ -54,6 +54,10 @@ var _ = Describe("Peer power-state handoff", func() {
 
 			if phase != "" {
 				vmi.Status.Phase = phase
+				if migrationTarget {
+					metav1.SetMetaDataAnnotation(&vmi.ObjectMeta, virtv1.CreateMigrationTarget, "true")
+				}
+
 				if deleting {
 					vmi.DeletionTimestamp = ptr.To(metav1.Now())
 					vmi.Finalizers = []string{"test.keep-vmi"}
@@ -84,14 +88,15 @@ var _ = Describe("Peer power-state handoff", func() {
 			Expect(cl.Get(ctx, key, &actual)).To(Succeed())
 			Expect(actual.Spec.RunStrategy).To(Equal(ptr.To(expected)))
 		},
-		Entry("running VMI with Always", virtv1.Running, false, false, noReceiver, virtv1.RunStrategyAlways, virtv1.RunStrategyManual),
-		Entry("running VMI with Halted", virtv1.Running, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyManual),
-		Entry("failed VMI with Halted", virtv1.Failed, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyManual),
-		Entry("missing VMI", virtv1.VirtualMachineInstancePhase(""), false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyHalted),
-		Entry("deleting VMI", virtv1.Running, true, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyHalted),
-		Entry("source still owned by VMOP", virtv1.Running, false, true, noReceiver, virtv1.RunStrategyAlways, virtv1.RunStrategyAlways),
-		Entry("completed receive", virtv1.Running, false, false, intvirtv1alpha1.ReceiverRunning, virtv1.RunStrategyAlways, virtv1.RunStrategyManual),
-		Entry("unfinished receive", virtv1.Running, false, false, intvirtv1alpha1.ReceiverReady, virtv1.RunStrategyWaitAsReceiver, virtv1.RunStrategyWaitAsReceiver),
-		Entry("failed receive", virtv1.Running, false, false, intvirtv1alpha1.ReceiverFailed, virtv1.RunStrategyWaitAsReceiver, virtv1.RunStrategyWaitAsReceiver),
+		Entry("running VMI with Always", virtv1.Running, false, false, false, noReceiver, virtv1.RunStrategyAlways, virtv1.RunStrategyManual),
+		Entry("running VMI with Halted", virtv1.Running, false, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyManual),
+		Entry("failed VMI with Halted", virtv1.Failed, false, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyManual),
+		Entry("missing VMI", virtv1.VirtualMachineInstancePhase(""), false, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyHalted),
+		Entry("deleting VMI", virtv1.Running, true, false, false, noReceiver, virtv1.RunStrategyHalted, virtv1.RunStrategyHalted),
+		Entry("source still owned by VMOP", virtv1.Running, false, true, false, noReceiver, virtv1.RunStrategyAlways, virtv1.RunStrategyAlways),
+		Entry("crashed receiving VMI during handover", virtv1.WaitingForSync, false, false, true, noReceiver, virtv1.RunStrategyAlways, virtv1.RunStrategyAlways),
+		Entry("completed receive", virtv1.Running, false, false, false, intvirtv1alpha1.ReceiverRunning, virtv1.RunStrategyAlways, virtv1.RunStrategyManual),
+		Entry("unfinished receive", virtv1.Running, false, false, false, intvirtv1alpha1.ReceiverReady, virtv1.RunStrategyWaitAsReceiver, virtv1.RunStrategyWaitAsReceiver),
+		Entry("failed receive", virtv1.Running, false, false, false, intvirtv1alpha1.ReceiverFailed, virtv1.RunStrategyWaitAsReceiver, virtv1.RunStrategyWaitAsReceiver),
 	)
 })

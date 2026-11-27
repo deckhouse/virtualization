@@ -96,7 +96,7 @@ func mayBeReceivingVM(ctx context.Context, cl client.Client, vm *v1alpha2.Virtua
 		return false, err
 	}
 
-	return (r != nil && r.Status.Phase != intvirtv1alpha1.ReceiverRunning) || !decided || isReceivingKVVM(kvvm), nil
+	return (r != nil && !receiverFinalized(r, vm)) || !decided || isReceivingKVVM(kvvm), nil
 }
 
 // syncReceivingFromPeer shows in the status of the VM that it is being received and from which cluster. The
@@ -108,7 +108,7 @@ func syncReceivingFromPeer(ctx context.Context, cl client.Client, vm *v1alpha2.V
 		return err
 	}
 
-	if decided && !isReceiving(r) && !isReceivingKVVM(kvvm) {
+	if decided && (!isReceiving(r) || receiverFinalized(r, vm)) && !isReceivingKVVM(kvvm) {
 		conditions.RemoveCondition(vmcondition.TypeReceivingFromPeer, &vm.Status.Conditions)
 		return nil
 	}
@@ -158,6 +158,13 @@ func isReceiving(r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
 	return r.Status.Phase != intvirtv1alpha1.ReceiverRunning && r.Status.Phase != intvirtv1alpha1.ReceiverFailed
 }
 
+// receiverFinalized reports when the VM can return to normal power management while the
+// receiver still waits for a running instance. The owner reference is released last.
+func receiverFinalized(r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver, vm *v1alpha2.VirtualMachine) bool {
+	return r != nil && (r.Status.Phase == intvirtv1alpha1.ReceiverRunning ||
+		(r.Status.ReceiverStarted && !peering.OwnedByReceiver(vm, r.UID)))
+}
+
 // receiverMigrationName is the name and the ID of the receiving migration: the UID of the request, which the
 // source gives its migration too.
 func receiverMigrationName(r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) string {
@@ -202,6 +209,10 @@ func (h *SyncKvvmHandler) syncMigrationReceiver(ctx context.Context, s state.Vir
 		return true, nil
 	}
 
+	if receiverFinalized(r, vm) && !isReceivingKVVM(kvvm) {
+		return true, h.confirmReceivedVMRunning(ctx, s, r, kvvm)
+	}
+
 	// Record the identity before touching an existing KVVM or completing the receive. A same-name
 	// replacement must never inherit an earlier receive. Owner UID recovers a Create/status-patch gap.
 	if kvvm != nil && r != nil {
@@ -230,7 +241,7 @@ func (h *SyncKvvmHandler) syncMigrationReceiver(ctx context.Context, s state.Vir
 
 	// The request may be deleting while the guest has arrived: the source rolls back on a
 	// deleted operation, and deleting the KVVM then would kill the received guest. Success wins over cancellation.
-	if received != nil && received.Status.Phase == virtv1.MigrationSucceeded {
+	if r != nil && (r.Status.ReceiverStarted || (received != nil && received.Status.Phase == virtv1.MigrationSucceeded)) {
 		return h.finalizeReceivingVM(ctx, s, r)
 	}
 
@@ -505,8 +516,7 @@ func receivingPodMessage(kvvm *virtv1.VirtualMachine) string {
 }
 
 // finalizeReceivingVM turns the received VM into a regular one: KubeVirt leaves the receiving
-// strategy on the KVVM, so the one the VM controller gives the run policy is set here, and the request
-// confirms to the source that the VM runs here.
+// strategy on the KVVM, so restore the strategy for its run policy before releasing ownership.
 func (h *SyncKvvmHandler) finalizeReceivingVM(ctx context.Context, s state.VirtualMachineState, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
 	vm := s.VirtualMachine().Changed()
 
@@ -515,30 +525,38 @@ func (h *SyncKvvmHandler) finalizeReceivingVM(ctx context.Context, s state.Virtu
 		return false, err
 	}
 
-	if kvvm != nil {
-		// Match kvbuilder.SetRunPolicy; explicitly restore Always for
-		// AlwaysOnUnlessStoppedManually when leaving WaitAsReceiver.
-		strategy := virtv1.RunStrategyManual
-		if vm.Spec.RunPolicy == v1alpha2.AlwaysOnUnlessStoppedManually {
-			strategy = virtv1.RunStrategyAlways
-		}
+	if kvvm == nil {
+		return false, nil
+	}
 
-		if kvvm.Spec.RunStrategy == nil || *kvvm.Spec.RunStrategy != strategy {
-			patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"runStrategy": strategy}})
-			if err = h.client.Patch(ctx, kvvm, client.RawPatch(types.MergePatchType, patch)); err != nil {
-				return false, fmt.Errorf("set the run strategy of the received internal virtual machine: %w", err)
-			}
-		}
-		// The sizes serve the images created on the way in; a disk resized later must not get them again.
-		if kvvm.Spec.Template != nil && kvvm.Spec.Template.ObjectMeta.Annotations[annotations.AnnSourceVolumeSizes] != "" {
-			patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{annotations.AnnSourceVolumeSizes: nil}}}}})
-			if err = h.client.Patch(ctx, kvvm, client.RawPatch(types.MergePatchType, patch)); err != nil {
-				return false, fmt.Errorf("drop the source sizes from the received internal virtual machine: %w", err)
-			}
+	if err = peering.PatchReceiverStatus(ctx, h.client, r, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) {
+		st.ReceiverStarted = true
+		st.VirtualMachineUID = vm.UID
+	}); err != nil {
+		return false, err
+	}
+
+	// Match kvbuilder.SetRunPolicy; explicitly restore Always for
+	// AlwaysOnUnlessStoppedManually when leaving WaitAsReceiver.
+	strategy := virtv1.RunStrategyManual
+	if vm.Spec.RunPolicy == v1alpha2.AlwaysOnUnlessStoppedManually {
+		strategy = virtv1.RunStrategyAlways
+	}
+
+	if kvvm.Spec.RunStrategy == nil || *kvvm.Spec.RunStrategy != strategy {
+		patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"runStrategy": strategy}})
+		if err = h.client.Patch(ctx, kvvm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+			return false, fmt.Errorf("set the run strategy of the received internal virtual machine: %w", err)
 		}
 	}
-	// The VM and its disks stop referring to the request before it confirms the arrival: the source deletes
-	// the request then, and a reference left would hand the received VM to the garbage collector.
+	// The sizes serve the images created on the way in; a disk resized later must not get them again.
+	if kvvm.Spec.Template != nil && kvvm.Spec.Template.ObjectMeta.Annotations[annotations.AnnSourceVolumeSizes] != "" {
+		patch, _ := json.Marshal(map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{annotations.AnnSourceVolumeSizes: nil}}}}})
+		if err = h.client.Patch(ctx, kvvm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+			return false, fmt.Errorf("drop the source sizes from the received internal virtual machine: %w", err)
+		}
+	}
+	// Release the VM and its disks before publishing Running, which lets the source delete the receiver.
 	vds, err := s.VirtualDisksByName(ctx)
 	if err != nil {
 		return false, err
@@ -554,16 +572,56 @@ func (h *SyncKvvmHandler) finalizeReceivingVM(ctx context.Context, s state.Virtu
 		return false, err
 	}
 
-	if r != nil {
-		if err = peering.PatchReceiverStatus(ctx, h.client, r, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) {
-			st.Phase = intvirtv1alpha1.ReceiverRunning
-			st.ReceiverStarted = true
-		}); err != nil {
-			return false, err
+	return true, h.confirmReceivedVMRunning(ctx, s, r, kvvm)
+}
+
+func (h *SyncKvvmHandler) confirmReceivedVMRunning(ctx context.Context, s state.VirtualMachineState, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver, kvvm *virtv1.VirtualMachine) error {
+	if kvvm == nil {
+		return nil
+	}
+
+	kvvmi, err := s.KVVMI(ctx)
+	if err != nil {
+		return err
+	}
+
+	if kvvmi == nil || !metav1.IsControlledBy(kvvmi, kvvm) || kvvmi.DeletionTimestamp != nil {
+		return nil
+	}
+
+	if kvvmi.IsMigrationTarget() {
+		return h.recoverCrashedMigrationTarget(ctx, kvvmi)
+	}
+
+	if kvvmi.Status.Phase != virtv1.Running {
+		return nil
+	}
+
+	return peering.PatchReceiverStatus(ctx, h.client, r, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) {
+		st.ReceiverStarted = true
+		st.Phase = intvirtv1alpha1.ReceiverRunning
+	})
+}
+
+// A dead launcher cannot finish KubeVirt's handover. Remove the arrived instance so its VM can use its run policy.
+func (h *SyncKvvmHandler) recoverCrashedMigrationTarget(ctx context.Context, kvvmi *virtv1.VirtualMachineInstance) error {
+	reader := h.apiReader
+	if reader == nil {
+		reader = h.client
+	}
+
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.InNamespace(kvvmi.Namespace), client.MatchingLabels{virtv1.CreatedByLabel: string(kvvmi.UID)}); err != nil {
+		return err
+	}
+
+	for _, pod := range pods.Items {
+		if metav1.IsControlledBy(&pod, kvvmi) && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			return nil
 		}
 	}
-	// Running is recorded last; receiver cleanup keeps its finalizer until this point.
-	return true, nil
+
+	return client.IgnoreNotFound(h.client.Delete(ctx, kvvmi, client.Preconditions{UID: &kvvmi.UID, ResourceVersion: &kvvmi.ResourceVersion}))
 }
 
 // checkReceiverDisks returns why the disks here cannot receive the disks of the source: a block device here
@@ -620,10 +678,8 @@ func (h *SyncKvvmHandler) cancelVMReception(ctx context.Context, s state.Virtual
 
 	vm := s.VirtualMachine().Changed()
 
-	// Never delete a receiving VM whose guest already runs: a succeeded migration and a missing request
-	// can race, and the completed path must win. The migration is checked as well as the instance: the
-	// source removes the request as soon as its receiving migration succeeded, a moment before the instance
-	// of this cluster reports Running, and the guest must not go with it.
+	// Preserve an arrived guest if cancellation races with switchover, including the interval before
+	// the instance reports Running.
 	kvvmi, err := s.KVVMI(ctx)
 	if err != nil {
 		return err

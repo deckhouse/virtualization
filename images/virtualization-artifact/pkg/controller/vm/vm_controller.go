@@ -92,7 +92,7 @@ func SetupController(
 		// PeerHandler goes before the handlers that skip a VM which moves to a peer cluster: it releases one
 		// whose operation is gone.
 		internal.NewPeerHandler(client, mgr.GetAPIReader(), recorder),
-		internal.NewSyncKvvmHandler(dvcrSettings, client, recorder, featuregates.Default(), migrateVolumesService),
+		internal.NewSyncKvvmHandler(dvcrSettings, client, recorder, featuregates.Default(), migrateVolumesService).WithAPIReader(mgr.GetAPIReader()),
 		internal.NewHotplugHandler(attachmentService),
 		// SyncPowerStateHandler should be executed after PodHandler, because PodHandler store SharedShutdownInfo, which is used by SyncPowerStateHandler.
 		internal.NewSyncPowerStateHandler(client, recorder),
