@@ -95,15 +95,24 @@ Supported scopes are the following:
       - vmclass
       - vmip
       - vmipl
+      - vmmac
+      - vmmacl
       - vmpool
-      - vdsnapshot
       - vmsnapshot
-      - vmrestore
+      - vmsop
+      - vmrestore  # deprecated: the resource is removed, kept for backports to old releases
     - disks
       - vd
+      - vdsnapshot
     - images
       - vi
       - cvi
+
+  # Passthrough of host devices to virtual machines.
+  - devices
+    - usb
+    - pci
+    - dra
 
   # Core mechanisms and low-level system functionalities.
   - core
@@ -113,9 +122,17 @@ Supported scopes are the following:
     - kube-api-rewriter
     - cdi
     - dvcr
+    - libvirt
+    - qemu
 
   # Integration with the Deckhouse.
   - module
+
+  # The virtualization subcommand of the d8 command line client.
+  - cli
+
+  # Security audit events of the virtualization-audit component.
+  - audit
 
   # User metrics, alerts, dashboards, and logs that provide insights into system performance and health.
   - observability
@@ -131,6 +148,7 @@ Supported scopes are the following:
 
   # Testing related changes.
   - test
+    - e2e
   ```
 
 #### Subject
@@ -237,6 +255,23 @@ Each pull request title should clearly reflect the changes introduced, adhering 
 
   - _feat(vm): add live migration capability_
   - _docs(api): update REST API documentation for clarity_
+
+### Merge request labels
+
+CI sets labels on each merge request from the files it changes, so a reviewer sees the kind and the size of the change in the list of merge requests. The labels are updated on each pipeline. Do not set them manually: the next pipeline replaces them.
+
+  - `area/<area>`: one label for each kind of file that the changes touch. A merge request can have several of them. The paths are in `.gitlab/ci/mr-areas.txt`.
+    - `code`: code of the module. This includes component versions and image recipes in `build/` and `.werf/`, templates, CRDs and settings of the module;
+    - `unit-tests`: unit tests next to the code;
+    - `e2e`: tests in `test/`;
+    - `ci`: CI and developer tools, including Taskfiles of components;
+    - `docs`: documentation, the changelog and README files;
+    - `api`: the API that users see: resource types, conditions and their reasons, subresources, and the CRDs with the descriptions of their fields. Comes with `code`.
+  - `size::<size>`: one label for the number of added and removed lines, without generated files such as `go.sum`:
+    - `S`: less than 50 lines;
+    - `M`: from 50 to 299 lines;
+    - `L`: from 300 to 999 lines;
+    - `XL`: 1000 lines or more.
 
 ## Coding
 
