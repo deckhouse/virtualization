@@ -65,6 +65,8 @@ var _ = Describe("ImporterNetworkPolicy", Label(label.SIGStorage, precheck.NoPre
 		projObs := projobs.StartObserver(ctx, f, project.Name)
 		err = projObs.WaitFor(projobs.BeDeployed(), framework.ShortTimeout)
 		Expect(err).NotTo(HaveOccurred())
+		err = projobs.WaitForQuota(ctx, f, project.Name, framework.ShortTimeout)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("Create virtual image")
 
@@ -97,6 +99,8 @@ var _ = Describe("ImporterNetworkPolicy", Label(label.SIGStorage, precheck.NoPre
 		projObs := projobs.StartObserver(ctx, f, project.Name)
 		err = projObs.WaitFor(projobs.BeDeployed(), framework.ShortTimeout)
 		Expect(err).NotTo(HaveOccurred())
+		err = projobs.WaitForQuota(ctx, f, project.Name, framework.ShortTimeout)
+		Expect(err).NotTo(HaveOccurred())
 
 		By("Create virtual disk")
 
@@ -128,6 +132,8 @@ var _ = Describe("ImporterNetworkPolicy", Label(label.SIGStorage, precheck.NoPre
 
 		projObs := projobs.StartObserver(ctx, f, project.Name)
 		err = projObs.WaitFor(projobs.BeDeployed(), framework.ShortTimeout)
+		Expect(err).NotTo(HaveOccurred())
+		err = projobs.WaitForQuota(ctx, f, project.Name, framework.ShortTimeout)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Download source image to upload")
@@ -187,6 +193,8 @@ var _ = Describe("ImporterNetworkPolicy", Label(label.SIGStorage, precheck.NoPre
 
 		projObs := projobs.StartObserver(ctx, f, project.Name)
 		err = projObs.WaitFor(projobs.BeDeployed(), framework.ShortTimeout)
+		Expect(err).NotTo(HaveOccurred())
+		err = projobs.WaitForQuota(ctx, f, project.Name, framework.ShortTimeout)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Download source image to upload")

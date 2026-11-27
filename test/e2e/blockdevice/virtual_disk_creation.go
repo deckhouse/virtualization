@@ -680,6 +680,8 @@ func setupProject(ctx context.Context, f *framework.Framework, prefix string) {
 		// timeout at the start-of-run load peak.
 		err = projObs.WaitFor(projobs.BeDeployed(), framework.LongTimeout)
 		Expect(err).NotTo(HaveOccurred())
+		err = projobs.WaitForQuota(ctx, f, project.Name, framework.ShortTimeout)
+		Expect(err).NotTo(HaveOccurred())
 	})
 
 	//nolint:contextcheck // the framework's fail-fast and live-collect watchers deliberately run on their own background context for the spec's lifetime, cancelled via DeferCleanup
