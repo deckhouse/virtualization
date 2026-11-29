@@ -55,6 +55,8 @@ const (
 	// FinalizerReceiverCleanup keeps a request until the objects created for it are gone, when the VM has
 	// not run here.
 	FinalizerReceiverCleanup = "internal.virtualization.deckhouse.io/vmr-cleanup"
+	// FinalizerSourceCleanup retains the receive result until the source has handled it.
+	FinalizerSourceCleanup = "internal.virtualization.deckhouse.io/vmr-source-cleanup"
 )
 
 // Reasons of a failed receive, for the source cluster.
@@ -786,6 +788,16 @@ func receivedVM(src *v1alpha2.VirtualMachine, namespace, name, ipName string) *v
 // After the VM has run, they are a regular VM of this cluster and stay.
 func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
 	if !controllerutil.ContainsFinalizer(rcvr, FinalizerReceiverCleanup) {
+		if controllerutil.ContainsFinalizer(rcvr, FinalizerSourceCleanup) {
+			if wait := receiverRunningTTL - time.Since(receiverPhaseSince(rcvr)); wait > 0 {
+				return reconcile.Result{RequeueAfter: min(wait, receiverExchangeResync)}, nil
+			}
+
+			controllerutil.RemoveFinalizer(rcvr, FinalizerSourceCleanup)
+
+			return reconcile.Result{}, r.client.Update(ctx, rcvr)
+		}
+
 		return reconcile.Result{}, nil
 	}
 
@@ -814,6 +826,13 @@ func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.
 			return reconcile.Result{RequeueAfter: receiverCleanupRequeue}, nil
 		}
 	} else {
+		// Publish arrival before releasing cleanup so the source cannot mistake it for a canceled receive.
+		if !rcvr.Status.ReceiverStarted {
+			if err := PatchReceiverStatus(ctx, r.client, rcvr, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) { st.ReceiverStarted = true }); err != nil {
+				return reconcile.Result{}, err
+			}
+		}
+
 		// Keep the receiver available to the VM controller until it has finalized the KVVM.
 		// Its UID and the migration identity must survive a source-side cancellation after arrival.
 		if rcvr.Status.Phase != intvirtv1alpha1.ReceiverRunning {
@@ -856,7 +875,7 @@ func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.
 
 	controllerutil.RemoveFinalizer(rcvr, FinalizerReceiverCleanup)
 
-	return reconcile.Result{}, r.client.Update(ctx, rcvr)
+	return reconcile.Result{RequeueAfter: receiverCleanupRequeue}, r.client.Update(ctx, rcvr)
 }
 
 const (

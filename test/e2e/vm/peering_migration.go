@@ -316,7 +316,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.Create(h.Source, op, false)
 		h.WaitCopying(op)
 		Expect(h.Source.GenericClient().Create(h.Context, h.Operation(h.Source, address))).To(
-			MatchError(And(ContainSubstring("Previously created operation"), ContainSubstring(op.Name))),
+			MatchError(And(Or(ContainSubstring("Previously created operation"), ContainSubstring("being migrated to peer cluster")), ContainSubstring(op.Name))),
 			"the active VMOP rejects a second operation",
 		)
 		err := h.Source.GenericClient().Delete(h.Context, h.VM)
@@ -330,7 +330,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 			MatchError(And(ContainSubstring("migrat"), ContainSubstring(op.Name))),
 			"disk resize is rejected because this VMOP locks the virtual machine",
 		)
-		vmSnapshot := &v1alpha2.VirtualMachineSnapshot{ObjectMeta: metav1.ObjectMeta{Name: "during-move", Namespace: h.VM.Namespace}, Spec: v1alpha2.VirtualMachineSnapshotSpec{VirtualMachineName: h.VM.Name}}
+		vmSnapshot := &v1alpha2.VirtualMachineSnapshot{ObjectMeta: metav1.ObjectMeta{Name: "during-move", Namespace: h.VM.Namespace}, Spec: v1alpha2.VirtualMachineSnapshotSpec{VirtualMachineName: h.VM.Name, KeepIPAddress: v1alpha2.KeepIPAddressAlways}}
 		diskSnapshot := &v1alpha2.VirtualDiskSnapshot{ObjectMeta: metav1.ObjectMeta{Name: "during-move", Namespace: h.VM.Namespace}, Spec: v1alpha2.VirtualDiskSnapshotSpec{VirtualDiskName: h.Disk.Name}}
 		Expect(h.Source.GenericClient().Create(h.Context, vmSnapshot)).To(
 			MatchError(And(ContainSubstring("migrat"), ContainSubstring(op.Name))),

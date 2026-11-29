@@ -85,12 +85,33 @@ func (v *MigrationReceiverValidator) ValidateUpdate(ctx context.Context, oldObj,
 		return nil, err
 	}
 
-	if isPeerGroup(req.UserInfo.Groups) &&
-		(!slices.Equal(oldR.Finalizers, newR.Finalizers) || !reflect.DeepEqual(oldR.OwnerReferences, newR.OwnerReferences)) {
-		return nil, fmt.Errorf("the finalizers and the owner references of InternalVirtualizationVirtualMachineReceiver cannot be changed by a peer cluster")
+	if isPeerGroup(req.UserInfo.Groups) {
+		if !slices.Equal(finalizersWithoutSourceCleanup(oldR.Finalizers), finalizersWithoutSourceCleanup(newR.Finalizers)) ||
+			!reflect.DeepEqual(oldR.OwnerReferences, newR.OwnerReferences) {
+			return nil, fmt.Errorf("the finalizers and the owner references of InternalVirtualizationVirtualMachineReceiver cannot be changed by a peer cluster")
+		}
+
+		oldSource := slices.Contains(oldR.Finalizers, peering.FinalizerSourceCleanup)
+
+		newSource := slices.Contains(newR.Finalizers, peering.FinalizerSourceCleanup)
+		if oldSource != newSource {
+			if peerName(req.UserInfo.Groups) != oldR.Spec.SourcePeer {
+				return nil, fmt.Errorf("the source cleanup finalizer can only be changed by the source peer cluster")
+			}
+
+			if newSource && (oldR.DeletionTimestamp != nil || oldR.Status.ReceiverStarted || oldR.Status.Phase == intvirtv1alpha1.ReceiverRunning) {
+				return nil, fmt.Errorf("the source cleanup finalizer must be installed before the virtual machine arrives")
+			}
+		}
 	}
 
 	return nil, nil
+}
+
+func finalizersWithoutSourceCleanup(keys []string) []string {
+	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+		return key == peering.FinalizerSourceCleanup
+	})
 }
 
 func (v *MigrationReceiverValidator) ValidateDelete(_ context.Context, _ runtime.Object) (admission.Warnings, error) {

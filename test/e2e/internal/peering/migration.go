@@ -257,11 +257,11 @@ func (h *PeerMigration) AssertSource(runtime PeerRuntime) {
 				g.Expect(restarts).To(HaveKeyWithValue(container.Name, container.RestartCount))
 			}
 		}
-	}).WithTimeout(PeerCleanupTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source runtime is unchanged and unlocked")
 
-	kvvm := &rewrite.VirtualMachine{}
-	Expect(h.Source.RewriteClient().Get(h.Context, h.VM.Name, kvvm, rewrite.InNamespace(h.VM.Namespace))).To(Succeed())
-	Expect(kvvm.Annotations).NotTo(HaveKey(annotations.AnnPeerMigrationVMOP))
+		kvvm := &rewrite.VirtualMachine{}
+		g.Expect(h.Source.RewriteClient().Get(h.Context, h.VM.Name, kvvm, rewrite.InNamespace(h.VM.Namespace))).To(Succeed())
+		g.Expect(kvvm.Annotations).NotTo(HaveKey(annotations.AnnPeerMigrationVMOP))
+	}).WithTimeout(PeerCleanupTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source runtime is unchanged and unlocked")
 }
 
 func (h *PeerMigration) AssertRollbackCleanup(address *v1alpha2.VirtualMachineIPAddress) {
