@@ -469,14 +469,14 @@ var _ = Describe("MigrationNodeAffinityTerms", func() {
 	}
 
 	It("renders an empty array for a machine without rules of its own", func() {
-		value, err := MigrationNodeAffinityTerms(&v1alpha2.VirtualMachine{}, &v1alpha2.VirtualMachineClass{}, nil)
+		value, err := MigrationNodeAffinityTerms(&v1alpha2.VirtualMachine{}, &v1alpha2.VirtualMachineClass{}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(Equal("[]"), "an empty array and a missing annotation must not read the same")
 	})
 
 	It("renders the rules of the machine", func() {
 		value, err := MigrationNodeAffinityTerms(
-			vmWithAffinity(term("zone", "a")), &v1alpha2.VirtualMachineClass{}, nil)
+			vmWithAffinity(term("zone", "a")), &v1alpha2.VirtualMachineClass{}, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(ContainSubstring(`"key":"zone"`))
 	})
@@ -490,7 +490,7 @@ var _ = Describe("MigrationNodeAffinityTerms", func() {
 				}},
 			},
 		}}
-		value, err := MigrationNodeAffinityTerms(vmWithAffinity(term("zone", "a")), class, nil)
+		value, err := MigrationNodeAffinityTerms(vmWithAffinity(term("zone", "a")), class, nil, nil)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(ContainSubstring(`"key":"zone"`))
 		Expect(value).To(ContainSubstring(`"key":"cpu"`))
@@ -503,6 +503,7 @@ var _ = Describe("MigrationNodeAffinityTerms", func() {
 			vmWithAffinity(term("zone", "a")),
 			&v1alpha2.VirtualMachineClass{},
 			[]corev1.NodeSelectorTerm{term("topology.local/node", "node-1")},
+			nil,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(ContainSubstring(`"key":"zone"`))
@@ -514,9 +515,20 @@ var _ = Describe("MigrationNodeAffinityTerms", func() {
 			&v1alpha2.VirtualMachine{},
 			&v1alpha2.VirtualMachineClass{},
 			[]corev1.NodeSelectorTerm{term("topology.local/node", "node-1")},
+			nil,
 		)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(value).To(ContainSubstring(`"key":"topology.local/node"`))
+	})
+
+	// The terms replace the affinity of the running instance in the search for a migration target,
+	// so the vendor terms of the arch features have to be among them.
+	It("adds the vendor terms of the arch features", func() {
+		value, err := MigrationNodeAffinityTerms(
+			&v1alpha2.VirtualMachine{}, &v1alpha2.VirtualMachineClass{}, nil, []string{"arch-capabilities"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(value).To(ContainSubstring(`"key":"cpu-vendor.node.kubevirt.io/AMD"`))
+		Expect(value).To(ContainSubstring(`"key":"cpu-feature.node.kubevirt.io/arch-capabilities"`))
 	})
 })
 

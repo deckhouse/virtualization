@@ -29,6 +29,7 @@ import (
 	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/nodeaffinity"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/vmclass/internal/state"
 	"github.com/deckhouse/virtualization-controller/pkg/eventrecord"
@@ -95,13 +96,8 @@ func (h *DiscoveryHandler) Handle(ctx context.Context, s state.VirtualMachineCla
 				return reconcile.Result{}, err
 			}
 
-			featuresEnabled = h.discoveryCommonFeatures(discoveryPool)
+			featuresEnabled = h.discoveryFeatures(discoveryPool)
 		}
-		// Drop unstable vulnerability-status CPU features from the discovered
-		// model. They must never gate scheduling, and filtering an already
-		// persisted set here also heals classes that froze them before an
-		// upgrade removed them from the nodes. See v1alpha2.ArchCapabilitiesCPUFeatures.
-		featuresEnabled = filterArchCapabilitiesCPUFeatures(featuresEnabled)
 		// With nested virtualization off the virtual machines of the class never get vmx and
 		// svm, so the features are left out of the model: the status then shows the CPU model
 		// the virtual machines actually get, and a node is not excluded for lacking a feature
@@ -241,14 +237,6 @@ func NodeNamesDiff(prev, current []string) (added, removed []string) {
 	return added, removed
 }
 
-// filterArchCapabilitiesCPUFeatures returns the given features without the entries
-// listed in v1alpha2.ArchCapabilitiesCPUFeatures, preserving order.
-func filterArchCapabilitiesCPUFeatures(features []string) []string {
-	return filterCPUFeatures(features, func(f string) bool {
-		return slices.Contains(v1alpha2.ArchCapabilitiesCPUFeatures, f)
-	})
-}
-
 // filterNestedVirtualizationCPUFeatures returns the given features without
 // vmx and svm, preserving order.
 func filterNestedVirtualizationCPUFeatures(features []string) []string {
@@ -274,6 +262,22 @@ func filterCPUFeatures(features []string, drop func(string) bool) []string {
 	}
 
 	return result
+}
+
+// discoveryFeatures returns the features of the discovered model: the features every node has, plus the
+// arch-capabilities features every Intel node has.
+func (h *DiscoveryHandler) discoveryFeatures(nodes []corev1.Node) []string {
+	features := nodeaffinity.ArchCapabilitiesExcluded(h.discoveryCommonFeatures(nodes))
+
+	var intel []corev1.Node
+
+	for _, n := range nodes {
+		if nodeaffinity.IsIntelNode(&n) {
+			intel = append(intel, n)
+		}
+	}
+
+	return append(features, nodeaffinity.ArchCapabilitiesFeatures(h.discoveryCommonFeatures(intel))...)
 }
 
 func (h *DiscoveryHandler) discoveryCommonFeatures(nodes []corev1.Node) []string {
@@ -302,26 +306,27 @@ func (h *DiscoveryHandler) discoveryCommonFeatures(nodes []corev1.Node) []string
 	return features
 }
 
-// nodesWithAllFeatures keeps only nodes whose labels confirm every feature is
-// present. When features is empty no filtering is applied and nodes are
-// returned as-is.
+// nodesWithAllFeatures returns only nodes that match specified features.
+// Arch-capabilities features are checked for Intel nodes only.
 func (h *DiscoveryHandler) nodesWithAllFeatures(nodes []corev1.Node, features []string) []corev1.Node {
 	if len(features) == 0 {
 		return nodes
 	}
 
-	required := make(map[string]struct{}, len(features))
-	for _, f := range features {
-		required[virtv1.CPUFeatureLabel+f] = struct{}{}
-	}
+	archFeatures := nodeaffinity.ArchCapabilitiesFeatures(features)
 
 	result := make([]corev1.Node, 0, len(nodes))
+
 	for _, n := range nodes {
 		labels := n.GetLabels()
-		ok := true
+		ok := nodeaffinity.MatchesArchCapabilities(&n, archFeatures)
 
-		for k := range required {
-			if labels[k] != "true" {
+		for _, f := range features {
+			if slices.Contains(archFeatures, f) {
+				continue
+			}
+
+			if labels[virtv1.CPUFeatureLabel+f] != "true" {
 				ok = false
 				break
 			}

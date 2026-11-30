@@ -702,48 +702,97 @@ var _ = Describe("DiscoveryHandler", func() {
 			Expect(changed.Status.CpuFeatures.Enabled).To(ConsistOf("vmx", "avx"))
 		})
 
-		It("should exclude unstable vulnerability-status CPU features from the model and node matching", func() {
-			// node1 still exposes the arch-capabilities-derived features; node2
-			// no longer does (as happens on AMD after a qemu upgrade). Both
-			// expose the real compute features.
-			node1 := newNodeWithLabels("node1", map[string]string{
+		It("should take arch-capabilities features from Intel nodes only and let any AMD node in", func() {
+			intel1 := newNodeWithLabels("intel1", map[string]string{
+				virtv1.CPUModelVendorLabel + "Intel":         "true",
 				virtv1.CPUFeatureLabel + "vmx":               "true",
 				virtv1.CPUFeatureLabel + "avx":               "true",
 				virtv1.CPUFeatureLabel + "arch-capabilities": "true",
 				virtv1.CPUFeatureLabel + "mds-no":            "true",
 			})
-			node2 := newNodeWithLabels("node2", map[string]string{
+			intel2 := newNodeWithLabels("intel2", map[string]string{
+				virtv1.CPUModelVendorLabel + "Intel":         "true",
+				virtv1.CPUFeatureLabel + "vmx":               "true",
+				virtv1.CPUFeatureLabel + "avx":               "true",
+				virtv1.CPUFeatureLabel + "arch-capabilities": "true",
+			})
+			// An Intel node without the arch labels is not available.
+			intelBare := newNodeWithLabels("intel-bare", map[string]string{
+				virtv1.CPUModelVendorLabel + "Intel": "true",
+				virtv1.CPUFeatureLabel + "vmx":       "true",
+				virtv1.CPUFeatureLabel + "avx":       "true",
+			})
+			// An AMD node has no arch labels and is available.
+			amd := newNodeWithLabels("amd", map[string]string{
+				virtv1.CPUModelVendorLabel + "AMD": "true",
+				virtv1.CPUFeatureLabel + "vmx":     "true",
+				virtv1.CPUFeatureLabel + "avx":     "true",
+			})
+			// A node of an unknown vendor is not available.
+			unknown := newNodeWithLabels("unknown", map[string]string{
 				virtv1.CPUFeatureLabel + "vmx": "true",
 				virtv1.CPUFeatureLabel + "avx": "true",
 			})
-			handler1 := newVirtHandlerPod("node1")
-			handler2 := newVirtHandlerPod("node2")
 
-			vmc := newVMClass("test-unstable-features", v1alpha2.CPUTypeDiscovery, nil, nil)
-			// A set frozen before the upgrade still carries the unstable
-			// features; the handler must strip them and heal availableNodes.
+			vmc := newVMClass("test-arch-features", v1alpha2.CPUTypeDiscovery, nil, nil)
+			// The model is already discovered: the arch features are enforced on Intel nodes only.
 			vmc.Status.CpuFeatures.Enabled = []string{"vmx", "avx", "arch-capabilities", "mds-no"}
-
 			vmcState, resource := setupDiscoveryEnvironment(vmc,
-				node1, node2,
-				handler1, handler2)
+				intel1, intel2, intelBare, amd, unknown,
+				newVirtHandlerPod("intel1"), newVirtHandlerPod("intel2"), newVirtHandlerPod("intel-bare"),
+				newVirtHandlerPod("amd"), newVirtHandlerPod("unknown"))
 
-			ctx := context.Background()
 			mockRecorder := &eventrecord.EventRecorderLoggerMock{
 				EventfFunc: func(involved client.Object, eventtype, reason, messageFmt string, args ...any) {},
 			}
 			handler := NewDiscoveryHandler(mockRecorder)
 
+			ctx := context.Background()
 			_, err := handler.Handle(ctx, vmcState)
 			Expect(err).NotTo(HaveOccurred())
 			_, err = handler.Handle(ctx, vmcState)
 			Expect(err).NotTo(HaveOccurred())
 
 			changed := resource.Changed()
-			// Unstable features are stripped from the discovered model...
-			Expect(changed.Status.CpuFeatures.Enabled).To(ConsistOf("vmx", "avx"))
-			// ...so node2 is no longer excluded for lacking them.
-			Expect(changed.Status.AvailableNodes).To(ConsistOf("node1", "node2"))
+			Expect(changed.Status.CpuFeatures.Enabled).To(ConsistOf("vmx", "avx", "arch-capabilities", "mds-no"))
+			Expect(changed.Status.AvailableNodes).To(ConsistOf("intel1", "amd"))
+		})
+
+		It("should discover arch-capabilities features as the intersection over Intel nodes ignoring AMD", func() {
+			intel1 := newNodeWithLabels("intel1", map[string]string{
+				virtv1.CPUModelVendorLabel + "Intel":         "true",
+				virtv1.CPUFeatureLabel + "avx":               "true",
+				virtv1.CPUFeatureLabel + "arch-capabilities": "true",
+				virtv1.CPUFeatureLabel + "mds-no":            "true",
+			})
+			intel2 := newNodeWithLabels("intel2", map[string]string{
+				virtv1.CPUModelVendorLabel + "Intel":         "true",
+				virtv1.CPUFeatureLabel + "avx":               "true",
+				virtv1.CPUFeatureLabel + "arch-capabilities": "true",
+			})
+			amd := newNodeWithLabels("amd", map[string]string{
+				virtv1.CPUModelVendorLabel + "AMD": "true",
+				virtv1.CPUFeatureLabel + "avx":     "true",
+			})
+
+			vmcState, resource := setupDiscoveryEnvironment(
+				newVMClass("test-arch-discovery", v1alpha2.CPUTypeDiscovery, nil, nil),
+				intel1, intel2, amd,
+				newVirtHandlerPod("intel1"), newVirtHandlerPod("intel2"), newVirtHandlerPod("amd"))
+
+			handler := NewDiscoveryHandler(&eventrecord.EventRecorderLoggerMock{
+				EventfFunc: func(involved client.Object, eventtype, reason, messageFmt string, args ...any) {},
+			})
+
+			ctx := context.Background()
+			_, err := handler.Handle(ctx, vmcState)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = handler.Handle(ctx, vmcState)
+			Expect(err).NotTo(HaveOccurred())
+
+			changed := resource.Changed()
+			Expect(changed.Status.CpuFeatures.Enabled).To(ConsistOf("avx", "arch-capabilities"))
+			Expect(changed.Status.AvailableNodes).To(ConsistOf("intel1", "intel2", "amd"))
 		})
 
 		It("should set condition Discovered=False with no-discovery-nodes message when discovery.nodeSelector matches no virt-handler nodes", func() {

@@ -62,6 +62,10 @@ func MatchesVMPlacement(node *corev1.Node, vm *v1alpha2.VirtualMachine, vmClass 
 		return false, nil
 	}
 
+	if !MatchesArchCapabilities(node, ArchCapabilitiesFeatures(vmClass.Status.CpuFeatures.Enabled)) {
+		return false, nil
+	}
+
 	return toleratesNodeTaints(node, vm.Spec.Tolerations), nil
 }
 

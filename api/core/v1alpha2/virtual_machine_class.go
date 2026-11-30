@@ -302,8 +302,8 @@ const (
 // NestedVirtualizationCPUFeatures lists the CPU features Spec.CPU.EnableNestedVirtualization controls.
 var NestedVirtualizationCPUFeatures = []string{CPUFeatureVMX, CPUFeatureSVM}
 
-// ArchCapabilitiesCPUFeatures are the bits of the IA32_ARCH_CAPABILITIES MSR. They only report the absence
-// of a vulnerability, and a qemu upgrade can stop exposing them, so Discovery leaves them out.
+// ArchCapabilitiesCPUFeatures are the named bits of the IA32_ARCH_CAPABILITIES MSR.
+// They only report the absence of a vulnerability in the Intel processor.
 var ArchCapabilitiesCPUFeatures = []string{
 	"arch-capabilities",
 	"rdctl-no",

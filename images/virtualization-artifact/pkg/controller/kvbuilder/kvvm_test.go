@@ -117,7 +117,7 @@ func TestSetAffinity(t *testing.T) {
 
 	for _, test := range tests {
 		builder := NewEmptyKVVM(types.NamespacedName{Name: name, Namespace: namespace}, KVVMOptions{})
-		builder.SetAffinity(test.affinity, test.classMatchExpressions)
+		builder.SetAffinity(test.affinity, test.classMatchExpressions, nil)
 
 		if !reflect.DeepEqual(builder.Resource.Spec.Template.Spec.Affinity, test.expect) {
 			t.Errorf("test %s failed.expected affinity %v, got %v", test.name, test.expect, builder.Resource.Spec.Template.Spec.Affinity)
@@ -186,7 +186,7 @@ func TestApplyPVNodeAffinity(t *testing.T) {
 			Key:      "node-role.kubernetes.io/control-plane",
 			Operator: corev1.NodeSelectorOpDoesNotExist,
 		}}
-		b.SetAffinity(nil, classExpr)
+		b.SetAffinity(nil, classExpr, nil)
 
 		pvTerms := []corev1.NodeSelectorTerm{pvTerm("topology/node", "node-2")}
 		b.ApplyPVNodeAffinity(pvTerms)
@@ -250,7 +250,7 @@ func TestApplyPVNodeAffinity(t *testing.T) {
 
 		for range 2 {
 			b := NewEmptyKVVM(nn, KVVMOptions{})
-			b.SetAffinity(vmAffinity, nil)
+			b.SetAffinity(vmAffinity, nil, nil)
 			b.ApplyPVNodeAffinity(pvTerms)
 
 			got := b.Resource.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
@@ -787,4 +787,28 @@ func networkNames(nets []virtv1.Network) []string {
 	}
 
 	return names
+}
+
+func TestSetAffinityArchCapabilities(t *testing.T) {
+	b := NewEmptyKVVM(types.NamespacedName{Name: "test", Namespace: "test-ns"}, KVVMOptions{})
+	b.SetAffinity(nil, nil, []string{"arch-capabilities", "mds-no"})
+
+	terms := b.Resource.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) != 2 {
+		t.Fatalf("expected the AMD and the Intel terms, got %d", len(terms))
+	}
+
+	if len(terms[0].MatchExpressions) != 1 || terms[0].MatchExpressions[0].Key != "cpu-vendor.node.kubevirt.io/AMD" {
+		t.Fatalf("unexpected AMD term: %v", terms[0])
+	}
+
+	if len(terms[1].MatchExpressions) != 3 {
+		t.Fatalf("expected the Intel vendor and two feature requirements, got %v", terms[1])
+	}
+
+	b.SetAffinity(nil, nil, nil)
+
+	if b.Resource.Spec.Template.Spec.Affinity != nil {
+		t.Fatalf("no arch features must leave the affinity empty")
+	}
 }
