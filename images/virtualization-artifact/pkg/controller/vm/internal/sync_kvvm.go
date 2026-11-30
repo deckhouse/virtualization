@@ -81,6 +81,7 @@ func NewSyncKvvmHandler(
 	return &SyncKvvmHandler{
 		dvcrSettings:       dvcrSettings,
 		client:             client,
+		apiReader:          client,
 		recorder:           recorder,
 		featureGate:        featureGate,
 		syncVolumesService: syncVolumesService,
@@ -90,11 +91,18 @@ func NewSyncKvvmHandler(
 
 type SyncKvvmHandler struct {
 	client             client.Client
+	apiReader          client.Reader
 	recorder           eventrecord.EventRecorderLogger
 	dvcrSettings       *dvcr.Settings
 	featureGate        featuregate.FeatureGate
 	syncVolumesService syncVolumesService
 	inplaceResize      *inplaceresize.Service
+}
+
+// WithAPIReader verifies launcher termination without relying on the informer cache.
+func (h *SyncKvvmHandler) WithAPIReader(reader client.Reader) *SyncKvvmHandler {
+	h.apiReader = reader
+	return h
 }
 
 func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineState) (reconcile.Result, error) {

@@ -114,6 +114,11 @@ func (h *SyncPowerStateHandler) syncPowerState(
 		return fmt.Errorf("find the virtual machine instance: %w", err)
 	}
 
+	// Keep the restored start strategy while KubeVirt or receiver recovery retires the target instance.
+	if kvvmi != nil && kvvmi.IsMigrationTarget() {
+		return nil
+	}
+
 	if runPolicy == v1alpha2.AlwaysOnUnlessStoppedManually {
 		if instanceLeftPending(kvvmi) {
 			err = kvvmutil.EnsureRunStrategy(ctx, h.client, kvvm, virtv1.RunStrategyManual)

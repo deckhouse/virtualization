@@ -157,6 +157,11 @@ func (r *ReceiverReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		}
 	}
 
+	// The VM controller completes handover and recovery after arrival.
+	if rcvr.Status.ReceiverStarted && rcvr.Status.Phase != intvirtv1alpha1.ReceiverRunning {
+		return reconcile.Result{}, nil
+	}
+
 	if rcvr.Status.Phase != intvirtv1alpha1.ReceiverRunning && rcvr.Status.Phase != intvirtv1alpha1.ReceiverFailed {
 		if err := r.publishExchange(ctx, &rcvr); err != nil {
 			return reconcile.Result{}, err

@@ -510,8 +510,11 @@ var _ = Describe("syncMigrationReceiver", func() {
 			Expect(done).To(BeFalse())
 		})
 
-		It("before the request confirms the arrival", func() {
-			fakeClient, _, vmState := setupEnvironment(vm, vd, received, kvvm, receiver)
+		It("releases ownership before confirming that the received instance is running", func() {
+			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
+			kvvmi.Status.Phase = virtv1.Running
+			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
+			fakeClient, _, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
 			h := &SyncKvvmHandler{client: fakeClient}
 
 			done, err := h.syncMigrationReceiver(context.Background(), vmState, receiver)
@@ -531,10 +534,130 @@ var _ = Describe("syncMigrationReceiver", func() {
 			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverRunning))
 		})
 
-		// The source deletes the request once it confirms the arrival: a VM still referring to it then would
-		// go with it.
-		It("and does not confirm the arrival while a reference stays", func() {
-			fakeClient, _, vmState := setupEnvironment(vm, vd, received, kvvm, receiver)
+		DescribeTable("returns power management to the received VM while waiting for crash recovery", func(policy v1alpha2.RunPolicy, strategy virtv1.VirtualMachineRunStrategy) {
+			ctx := context.Background()
+			vm.Spec.RunPolicy = policy
+			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
+			kvvmi.Status.Phase = virtv1.Failed
+			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
+			cl, resource, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
+			h := &SyncKvvmHandler{client: cl}
+
+			done, err := h.syncMigrationReceiver(ctx, vmState, receiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(receiver), receiver)).To(Succeed())
+			Expect(receiver.Status.ReceiverStarted).To(BeTrue())
+			Expect(receiver.Status.Phase).NotTo(Equal(intvirtv1alpha1.ReceiverRunning))
+
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(vm), vm)).To(Succeed())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(kvvm), kvvm)).To(Succeed())
+			Expect(kvvm.Spec.RunStrategy).To(HaveValue(Equal(strategy)))
+
+			associated, decided, err := loadMigrationReceiver(ctx, cl, vm)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(decided).To(BeTrue())
+			Expect(associated).NotTo(BeNil())
+			Expect(associated.UID).To(Equal(receiver.UID))
+
+			blocked, err := mayBeReceivingVM(ctx, cl, vm, kvvm)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(blocked).To(BeFalse())
+
+			Expect(cl.Delete(ctx, received)).To(Succeed())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(kvvmi), kvvmi)).To(Succeed())
+			kvvmi.Status.Phase = virtv1.Running
+			Expect(cl.Status().Update(ctx, kvvmi)).To(Succeed())
+			Expect(resource.Fetch(ctx)).To(Succeed())
+			done, err = h.syncMigrationReceiver(ctx, vmState, receiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(receiver), receiver)).To(Succeed())
+			Expect(receiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverRunning))
+		},
+			Entry("with automatic recovery", v1alpha2.AlwaysOnUnlessStoppedManually, virtv1.RunStrategyAlways),
+			Entry("with manual recovery", v1alpha2.ManualPolicy, virtv1.RunStrategyManual),
+		)
+
+		DescribeTable("removes a crashed instance whose KubeVirt handover could not finish", func(removeLauncher bool) {
+			ctx := context.Background()
+			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
+			kvvmi.UID = "instance-uid"
+			kvvmi.Annotations = map[string]string{virtv1.CreateMigrationTarget: "true"}
+			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
+			kvvmi.Status.Phase = virtv1.Running
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "receiver-launcher", Namespace: vm.Namespace, UID: "launcher-uid",
+					Labels:          map[string]string{virtv1.VirtualMachineNameLabel: vm.Name, virtv1.CreatedByLabel: string(kvvmi.UID)},
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(kvvmi, virtv1.GroupVersion.WithKind("VirtualMachineInstance"))},
+				},
+				Spec:   corev1.PodSpec{NodeName: "target-node"},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			}
+			kvvmi.Status.NodeName = pod.Spec.NodeName
+			kvvmi.Status.ActivePods = map[types.UID]string{pod.UID: pod.Spec.NodeName}
+			cl, resource, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver, pod)
+			h := &SyncKvvmHandler{client: cl}
+
+			done, err := h.syncMigrationReceiver(ctx, vmState, receiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(receiver.Status.Phase).NotTo(Equal(intvirtv1alpha1.ReceiverRunning))
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(kvvmi), kvvmi)).To(Succeed())
+
+			kvvmi.Status.Phase = virtv1.WaitingForSync
+			Expect(cl.Status().Update(ctx, kvvmi)).To(Succeed())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
+			pod.Status.Phase = corev1.PodSucceeded
+			Expect(cl.Status().Update(ctx, pod)).To(Succeed())
+
+			if removeLauncher {
+				Expect(cl.Delete(ctx, pod)).To(Succeed(), "a terminated launcher may disappear before recovery reconciles")
+			}
+
+			Expect(resource.Fetch(ctx)).To(Succeed())
+
+			done, err = h.syncMigrationReceiver(ctx, vmState, receiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(receiver.Status.ReceiverStarted).To(BeTrue())
+			Expect(receiver.Status.Phase).NotTo(Equal(intvirtv1alpha1.ReceiverRunning))
+			Expect(k8serrors.IsNotFound(cl.Get(ctx, client.ObjectKeyFromObject(kvvmi), kvvmi))).To(BeTrue(), "the dead instance must not block recovery after its launcher exits")
+		},
+			Entry("with a terminated launcher", false),
+			Entry("after the terminated launcher was removed", true),
+		)
+
+		It("keeps an arrived instance when only the informer misses its running launcher", func() {
+			ctx := context.Background()
+			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
+			kvvmi.UID = "instance-uid"
+			kvvmi.Annotations = map[string]string{virtv1.CreateMigrationTarget: "true"}
+			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
+			kvvmi.Status.Phase = virtv1.WaitingForSync
+			cl, _, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
+			live, _, _ := setupEnvironment(vm.DeepCopy(), &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "live-launcher", Namespace: vm.Namespace,
+					Labels:          map[string]string{virtv1.CreatedByLabel: string(kvvmi.UID)},
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(kvvmi, virtv1.GroupVersion.WithKind("VirtualMachineInstance"))},
+				},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			})
+			h := (&SyncKvvmHandler{client: cl}).WithAPIReader(live)
+			done, err := h.syncMigrationReceiver(ctx, vmState, receiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(cl.Get(ctx, client.ObjectKeyFromObject(kvvmi), kvvmi)).To(Succeed(), "a cache miss must not delete a live guest")
+			Expect(receiver.Status.Phase).NotTo(Equal(intvirtv1alpha1.ReceiverRunning))
+		})
+
+		It("reports arrival but withholds Running while a reference stays", func() {
+			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
+			kvvmi.Status.Phase = virtv1.Running
+			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
+			fakeClient, _, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
 			failing := interceptor.NewClient(fakeClient, interceptor.Funcs{
 				Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
 					if _, ok := obj.(*v1alpha2.VirtualMachine); ok {
@@ -552,7 +675,7 @@ var _ = Describe("syncMigrationReceiver", func() {
 			var gotReceiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
 			Expect(gotReceiver.Status.Phase).NotTo(Equal(intvirtv1alpha1.ReceiverRunning))
-			Expect(gotReceiver.Status.ReceiverStarted).To(BeFalse())
+			Expect(gotReceiver.Status.ReceiverStarted).To(BeTrue())
 		})
 	})
 
