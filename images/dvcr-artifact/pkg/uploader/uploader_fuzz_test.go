@@ -50,6 +50,25 @@ func FuzzUploader(f *testing.F) {
 	f.Add(make([]byte, 1024))
 
 	url := uploaderURL + uploadPath
+	f.Add([]byte(""))
+	f.Add([]byte("2"))
+	f.Add([]byte("0"))
+	f.Add([]byte("1"))
+	f.Add([]byte("Q"))
+	f.Add([]byte("d"))
+	f.Add([]byte("00"))
+	f.Add([]byte("20"))
+	f.Add([]byte("066"))
+	f.Add([]byte("200"))
+	f.Add([]byte("000"))
+	f.Add([]byte("2002"))
+	f.Add([]byte("00000"))
+	f.Add([]byte("200000"))
+	f.Add([]byte("\x00\xf5(/\xe8M\x9d"))
+	f.Add([]byte("d\xba\xb8\x17~K%"))
+	f.Add([]byte("d,$\x8e9\x1f&"))
+	f.Add([]byte("d,$\x8e9#&"))
+
 	f.Fuzz(func(t *testing.T, data []byte) {
 		fuzz.ProcessRequests(t, data, url, http.MethodPost, http.MethodPut)
 	})
