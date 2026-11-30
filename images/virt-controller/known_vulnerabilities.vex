@@ -1,0 +1,27 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://openvex.dev/docs/public/vex-virtualization-virt-controller-ghsa-jp3c-6v3g-mpxv",
+  "author": "Deckhouse <contact@deckhouse.io>",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "GHSA-jp3c-6v3g-mpxv",
+        "aliases": [
+          "GO-2026-6237"
+        ]
+      },
+      "products": [
+        {
+          "@id": "pkg:golang/github.com/insomniacslk/dhcp@v0.0.0-20230908212754-65c27093e38a"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "GHSA-jp3c-6v3g-mpxv относится к пакету github.com/insomniacslk/dhcp/dhcpv4/nclient4: метод BroadcastRawUDPConn.ReadFrom не проверяет, что IPv4 payload вмещает заголовок UDP, и паникует на кадре с меньшей длиной. В образе virt-controller модуль github.com/insomniacslk/dhcp нужен только DHCPv6-серверу KubeVirt (pkg/network/dhcp/serverv6); в бинарный файл usr/bin/virt-controller из него попадают только пакеты dhcpv4, dhcpv6, dhcpv6/server6, iana, interfaces и rfc1035label. Пакет dhcpv4/nclient4 в бинарные файлы образа не входит, поэтому уязвимость для образа не достижима. Оценку нужно пересмотреть, если KubeVirt начнёт импортировать dhcpv4/nclient4.",
+      "timestamp": "2026-11-30T00:00:00Z"
+    }
+  ],
+  "timestamp": "2026-11-30T00:00:00Z",
+  "last_updated": "2026-11-30T00:00:00Z"
+}

@@ -22,3 +22,4 @@ imageSpec:
   config:
     user: 64535
     entrypoint: ["/usr/bin/virt-synchronization-controller"]
+{{- include "vex mitigation" (list $ (printf "%s%s" $.ModuleNamePrefix $.ImageName)) }}
