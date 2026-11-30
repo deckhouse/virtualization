@@ -4,13 +4,13 @@
 
 ### core
 
-- **fix** (default): USB passthrough now works on nodes where usbip kernel modules are compressed with xz or gzip, not only zstd. ([!128](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/128))
-- **fix** (default): USB device passthrough now works on nodes where the usbip driver provides more than one virtual host controller. ([!129](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/129))
+- **fix** (default): USB passthrough now works on nodes where usbip kernel modules are compressed with xz or gzip, not only zstd.
+- **fix** (default): USB device passthrough now works on nodes where the usbip driver provides more than one virtual host controller.
 
 ### module
 
-- **fix** (default): Detect xz-compressed USB/IP kernel modules on Debian and avoid installing Ubuntu-specific kernel module packages. ([!127](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/127))
-- **fix** (default): Fix virtualization-dra crash loop caused by the USB gateway controller starting workers before the initial attach-info collection. ([!133](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/133))
+- **fix** (default): Detect xz-compressed USB/IP kernel modules on Debian and avoid installing Ubuntu-specific kernel module packages.
+- **fix** (default): Fix virtualization-dra crash loop caused by the USB gateway controller starting workers before the initial attach-info collection.
 
 ## v1.9.5
 
@@ -23,15 +23,15 @@
 - CVE-2026-34986
 - CVE-2025-27144
 - CVE-2026-39822
-- CVE-2026-42505 ([!81](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/81))
+- CVE-2026-42505
 
 ### module
 
-- **fix** (default): Require sdn >= 0.6.2 when the sdn module is enabled. ([!29](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/29))
+- **fix** (default): Require sdn >= 0.6.2 when the sdn module is enabled.
 
 ### observability
 
-- **fix** (default): Audit log shipping no longer breaks silently: audit resources wait for the generated TLS certificate, and a log-shipper stuck with a stale CA after rotation is reported with an actionable warning. ([!4](https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/4))
+- **fix** (default): Audit log shipping no longer breaks silently: audit resources wait for the generated TLS certificate, and a log-shipper stuck with a stale CA after rotation is reported with an actionable warning.
 
 ## Features
 
