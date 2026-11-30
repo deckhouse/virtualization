@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/network"
 	commonvm "github.com/deckhouse/virtualization-controller/pkg/common/vm"
 	commonvmop "github.com/deckhouse/virtualization-controller/pkg/common/vmop"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/peering"
@@ -85,8 +86,7 @@ func checkPeerMigrationType(vmop *v1alpha2.VirtualMachineOperation) error {
 	return nil
 }
 
-// checkPeerMigratable tells why a virtual machine cannot move to a peer cluster: the peer receives only a
-// running virtual machine with its VirtualDisks, without devices of the node and hot-plugged disks.
+// checkPeerMigratable checks whether the running virtual machine can move to a peer cluster.
 func checkPeerMigratable(vm *v1alpha2.VirtualMachine) error {
 	if vm.Status.Phase != v1alpha2.MachineRunning {
 		return fmt.Errorf("only a running virtual machine can move to a peer cluster, %q is %s", vm.Name, vm.Status.Phase)
@@ -100,6 +100,16 @@ func checkPeerMigratable(vm *v1alpha2.VirtualMachine) error {
 
 	if len(vm.Spec.USBDevices) > 0 || len(vm.Spec.PCIDevices) > 0 {
 		return fmt.Errorf("the virtual machine %q uses USB or PCI devices of its node: it cannot move to a peer cluster", vm.Name)
+	}
+
+	if network.HasAdditionalNetworks(vm.Spec.Networks) {
+		return fmt.Errorf("cannot migrate VirtualMachine %q to a peer cluster while it uses additional networks", vm.Name)
+	}
+
+	for _, networkStatus := range vm.Status.Networks {
+		if networkStatus.Type != v1alpha2.NetworksTypeMain {
+			return fmt.Errorf("cannot migrate VirtualMachine %q to a peer cluster until additional network %q is detached", vm.Name, networkStatus.Name)
+		}
 	}
 
 	for _, bd := range vm.Status.BlockDeviceRefs {
