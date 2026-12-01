@@ -497,11 +497,36 @@ var _ = Describe("ReceiverReconciler", func() {
 			Expect(vd.OwnerReferences).To(BeEmpty())
 		})
 
-		DescribeTable("keeps the receiver until the KVVM is finalized",
+		It("removes a completed receive promptly when the source requests cleanup after Running", func() {
+			objects := arrived()
+			rcvr := objects[0].(*intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver)
+			rcvr.Status.Phase = intvirtv1alpha1.ReceiverRunning
+			finishedAt := metav1.Now()
+			rcvr.Status.FinishedAt = &finishedAt
+
+			setup(objects...)
+
+			Expect(cl.Delete(ctx, receiver())).To(Succeed())
+			_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+
+			var vm v1alpha2.VirtualMachine
+			Expect(cl.Get(ctx, key, &vm)).To(Succeed(), "the received guest must survive request cleanup")
+			Expect(vm.OwnerReferences).To(BeEmpty())
+
+			var disk v1alpha2.VirtualDisk
+			Expect(cl.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web-root"}, &disk)).To(Succeed())
+			Expect(disk.OwnerReferences).To(BeEmpty())
+			Expect(k8serrors.IsNotFound(cl.Get(ctx, key, &intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}))).To(BeTrue(), "normal migration cleanup must satisfy the existing e2e cleanup timeout")
+		})
+
+		DescribeTable("retains arrival confirmation through finalization until its TTL expires",
 			func(recorded bool) {
 				objs := arrived()
 
 				rcvr := objs[0].(*intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver)
+
+				rcvr.Finalizers = append(rcvr.Finalizers, FinalizerSourceCleanup)
 				if recorded {
 					rcvr.Status.InternalVirtualMachineUID = "kvvm-1"
 				}
@@ -524,11 +549,47 @@ var _ = Describe("ReceiverReconciler", func() {
 				rcvr = receiver()
 				Expect(PatchReceiverStatus(ctx, cl, rcvr, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) { st.Phase = intvirtv1alpha1.ReceiverRunning })).To(Succeed())
 				reconcileOnce()
+				Expect(receiver().Finalizers).To(ContainElement(FinalizerSourceCleanup))
+
+				rcvr = receiver()
+				finishedAt := metav1.NewTime(time.Now().Add(-time.Hour))
+				rcvr.Status.FinishedAt = &finishedAt
+				Expect(cl.Status().Update(ctx, rcvr)).To(Succeed())
+				reconcileOnce()
+				Expect(receiver().Finalizers).To(ContainElement(FinalizerSourceCleanup), "a source outage must not lose arrival confirmation after 30 seconds")
+
+				rcvr = receiver()
+				finishedAt = metav1.NewTime(time.Now().Add(-receiverRunningTTL - time.Second))
+				rcvr.Status.FinishedAt = &finishedAt
+				Expect(cl.Status().Update(ctx, rcvr)).To(Succeed())
+				reconcileOnce()
 				Expect(k8serrors.IsNotFound(cl.Get(ctx, key, &intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}))).To(BeTrue())
 			},
 			Entry("after recording its UID", true),
 			Entry("after Create but before recording its UID", false),
 		)
+
+		It("records a concurrent arrival before releasing local cleanup", func() {
+			objects := arrived()
+			rcvr := objects[0].(*intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver)
+			rcvr.Finalizers = append(rcvr.Finalizers, FinalizerSourceCleanup)
+			rcvr.Status.ReceiverStarted = false
+			received := &virtv1.VirtualMachineInstanceMigration{
+				ObjectMeta: metav1.ObjectMeta{Name: string(rcvr.UID), Namespace: ns},
+				Spec:       virtv1.VirtualMachineInstanceMigrationSpec{VMIName: rcvr.Name, Receive: &virtv1.VirtualMachineInstanceMigrationTarget{MigrationID: string(rcvr.UID)}},
+				Status:     virtv1.VirtualMachineInstanceMigrationStatus{Phase: virtv1.MigrationSucceeded},
+			}
+			setup(append(objects, received)...)
+			Expect(cl.Delete(ctx, receiver())).To(Succeed())
+			reconcileOnce()
+
+			Expect(receiver().Status.ReceiverStarted).To(BeTrue(), "cleanup completion must never hide a successful receive")
+			Expect(receiver().Finalizers).To(Equal([]string{FinalizerSourceCleanup}), "the result remains until the source handles it")
+
+			var vm v1alpha2.VirtualMachine
+			Expect(cl.Get(ctx, key, &vm)).To(Succeed())
+			Expect(vm.OwnerReferences).To(BeEmpty())
+		})
 
 		It("keeps its finalizer while it cannot release an object", func() {
 			setup(arrived()...)
@@ -548,7 +609,7 @@ var _ = Describe("ReceiverReconciler", func() {
 		})
 	})
 
-	DescribeTable("retires a retained arrival record after its VM leaves", func(replaced bool) {
+	DescribeTable("retires a retained arrival record after its VM leaves", func(replaced, deleting bool) {
 		rcvr := newReceiver()
 		rcvr.CreationTimestamp = metav1.Now()
 		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
@@ -562,6 +623,13 @@ var _ = Describe("ReceiverReconciler", func() {
 		}
 
 		setup(objs...)
+
+		if deleting {
+			rcvr.Finalizers = []string{FinalizerReceiverCleanup}
+			Expect(cl.Update(ctx, rcvr)).To(Succeed())
+			Expect(cl.Delete(ctx, rcvr)).To(Succeed())
+		}
+
 		reconcileOnce()
 		reconcileOnce()
 		Expect(k8serrors.IsNotFound(cl.Get(ctx, key, &intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}))).To(BeTrue())
@@ -579,7 +647,12 @@ var _ = Describe("ReceiverReconciler", func() {
 
 		fresh := newReceiver()
 		Expect(cl.Create(ctx, fresh)).To(Succeed(), "the VM name is available to another receive without waiting for the daily TTL")
-	}, Entry("VM moved away", false), Entry("VM name was reused", true))
+	},
+		Entry("VM moved away", false, false),
+		Entry("VM name was reused", true, false),
+		Entry("VM moved away after cancellation", false, true),
+		Entry("VM name was reused after cancellation", true, true),
+	)
 
 	It("keeps the arrival record when only the informer misses the received VM", func() {
 		rcvr := newReceiver()
@@ -594,6 +667,26 @@ var _ = Describe("ReceiverReconciler", func() {
 		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(receiver().DeletionTimestamp).To(BeNil())
+		Expect(res.RequeueAfter).To(BeNumerically("<=", receiverExchangeResync))
+	})
+
+	It("retains a deleting arrival record when only the informer misses the received VM", func() {
+		rcvr := newReceiver()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		finishedAt := metav1.NewTime(time.Now().Add(-time.Hour))
+		rcvr.Status.FinishedAt = &finishedAt
+		setup(rcvr)
+		Expect(cl.Delete(ctx, receiver())).To(Succeed())
+
+		r.apiReader = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", UID: "vm-1"}},
+		).Build()
+
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Finalizers).To(ContainElement(FinalizerSourceCleanup))
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0))
 		Expect(res.RequeueAfter).To(BeNumerically("<=", receiverExchangeResync))
 	})
 
@@ -724,6 +817,10 @@ var _ = Describe("ReceiverReconciler", func() {
 		Expect(PatchReceiverStatus(ctx, cl, rcvr, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) {
 			st.Phase, st.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
 		})).To(Succeed())
+
+		finishedAt := metav1.NewTime(time.Now().Add(-receiverRunningTTL - time.Second))
+		rcvr.Status.FinishedAt = &finishedAt
+		Expect(cl.Status().Update(ctx, rcvr)).To(Succeed())
 		Expect(cl.Delete(ctx, receiver())).To(Succeed())
 		reconcileOnce()
 		Expect(cl.Get(ctx, key, &v1alpha2.VirtualMachine{})).To(Succeed())

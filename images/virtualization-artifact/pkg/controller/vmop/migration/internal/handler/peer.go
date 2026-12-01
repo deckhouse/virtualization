@@ -284,6 +284,11 @@ func (h PeerMigrationHandler) handle(ctx context.Context, vmop *v1alpha2.Virtual
 		receiver = nil
 	}
 
+	if !deleting && receiverArrivalReported(receiver) {
+		_, err = h.moved(ctx, peerClient, vmop, receiver)
+		return reconcile.Result{}, err
+	}
+
 	if receiver != nil && !switched && !deleting {
 		if err = h.refreshSyncPins(ctx, peerClient, vmop, src, receiver); err != nil {
 			return reconcile.Result{}, err
@@ -323,7 +328,7 @@ func (h PeerMigrationHandler) handle(ctx context.Context, vmop *v1alpha2.Virtual
 	}
 
 	if src != nil {
-		return h.watchMigration(ctx, peerClient, vmop, src, receiver)
+		return h.watchMigration(vmop, src, receiver)
 	}
 
 	switch {
@@ -352,7 +357,7 @@ func (h PeerMigrationHandler) handle(ctx context.Context, vmop *v1alpha2.Virtual
 		return h.fail(vmop, vmopcondition.ReasonPeerRejected,
 			fmt.Sprintf("Peer cluster %q rejected the virtual machine: %s", peer, receiver.Status.Message))
 	case receiver.Status.Phase == intvirtv1alpha1.ReceiverReady:
-		return h.start(ctx, vmop, receiver)
+		return h.start(ctx, peerClient, vmop, receiver)
 	default:
 		if !receiver.CreationTimestamp.IsZero() && time.Since(receiver.CreationTimestamp.Time) > peerPrepareTimeout {
 			msg := fmt.Sprintf("Peer cluster %q did not prepare the virtual machine in %s", peer, peerPrepareTimeout)
@@ -393,19 +398,18 @@ func (h PeerMigrationHandler) endIfVMDeleting(ctx context.Context, vmop *v1alpha
 		return false, err
 	}
 
-	arrived := receiver != nil && receiver.Status.ReceiverStarted
-	if !arrived && receiver != nil {
-		if arrived, err = h.receiverMigrationSucceeded(ctx, peer, receiver); err != nil {
-			return false, err
-		}
+	arrived, err := h.receiverArrived(ctx, peer, receiver)
+	if err != nil {
+		return false, err
 	}
 
-	if arrived && receiver != nil {
-		return true, h.moved(ctx, peer, vmop, receiver)
+	if arrived {
+		_, err = h.moved(ctx, peer, vmop, receiver)
+		return true, err
 	}
 	// Without a request to ask, the migration sent is the last proof of the move.
 	sent, _ := conditions.GetCondition(vmopcondition.TypeSignalSent, vmop.Status.Conditions)
-	if arrived || (receiver == nil && sent.Status == metav1.ConditionTrue) {
+	if receiver == nil && sent.Status == metav1.ConditionTrue {
 		msg := fmt.Sprintf("The virtual machine has moved to peer cluster %q.", peerName)
 		h.complete(vmop, v1alpha2.VMOPPhaseCompleted, vmopcondition.ReasonOperationCompleted, msg)
 		h.recorder.Event(vmop, corev1.EventTypeNormal, v1alpha2.ReasonVMOPSucceeded, msg)
@@ -552,7 +556,7 @@ func (h PeerMigrationHandler) createReceiver(ctx context.Context, peer client.Cl
 // start creates the migration to the peer once its receiver is ready and has published the address of its
 // synchronization controller and the pin of the key it generated for this migration: the controller here
 // trusts the peer by the pin, and the peer trusts the pin of this cluster from the request.
-func (h PeerMigrationHandler) start(ctx context.Context, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
+func (h PeerMigrationHandler) start(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
 	vm := &v1alpha2.VirtualMachine{}
 	if err := h.reader.Get(ctx, types.NamespacedName{Namespace: vmop.Namespace, Name: vmop.Spec.VirtualMachine}, vm); err != nil {
 		return reconcile.Result{}, err
@@ -569,6 +573,21 @@ func (h PeerMigrationHandler) start(ctx context.Context, vmop *v1alpha2.VirtualM
 		h.progress(vmop, vmopcondition.ReasonWaitingForPeer, fmt.Sprintf("Waiting for peer cluster %q to publish the address and the key of its synchronization controller.", commonvmop.PeerName(vmop)))
 
 		return reconcile.Result{RequeueAfter: peerRequeue}, nil
+	}
+
+	// Install receipt protection before transfer. Older peers reject it without leaving an unknown finalizer.
+	if !controllerutil.ContainsFinalizer(receiver, peering.FinalizerSourceCleanup) {
+		patch := client.MergeFromWithOptions(receiver.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		controllerutil.AddFinalizer(receiver, peering.FinalizerSourceCleanup)
+
+		if err := peer.Patch(ctx, receiver, patch); err != nil {
+			if k8serrors.IsForbidden(err) {
+				return h.fail(vmop, vmopcondition.ReasonPeerNotSupported,
+					fmt.Sprintf("Peer cluster %q does not support migration result confirmation. Update the virtualization module there before retrying.", commonvmop.PeerName(vmop)))
+			}
+
+			return reconcile.Result{}, err
+		}
 	}
 
 	vmim := &virtv1.VirtualMachineInstanceMigration{
@@ -655,13 +674,8 @@ func migrationFailedAt(src *virtv1.VirtualMachineInstanceMigration) *metav1.Time
 // watchMigration follows the migration to the peer until it succeeds or fails. What the peer reports about
 // its receiving pod is shown to the user: a pod that cannot start there looks here like a migration that
 // does not begin.
-func (h PeerMigrationHandler) watchMigration(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, src *virtv1.VirtualMachineInstanceMigration, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
+func (h PeerMigrationHandler) watchMigration(vmop *v1alpha2.VirtualMachineOperation, src *virtv1.VirtualMachineInstanceMigration, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
 	peerName := commonvmop.PeerName(vmop)
-	// ReceiverStarted confirms arrival even if the source migration never learns it
-	// because synchronization breaks after switchover.
-	if receiver != nil && receiver.Status.ReceiverStarted {
-		return reconcile.Result{}, h.moved(ctx, peer, vmop, receiver)
-	}
 
 	peerMessage := ""
 	if receiver != nil {
@@ -710,11 +724,16 @@ func (h PeerMigrationHandler) watchMigration(ctx context.Context, peer client.Cl
 // finish waits for the peer to confirm that the VM runs there and deletes the VM here. Until then the VM
 // stays stopped here: the guest runs in the peer.
 func (h PeerMigrationHandler) finish(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, src *virtv1.VirtualMachineInstanceMigration, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
-	if receiver != nil && receiver.Status.Phase == intvirtv1alpha1.ReceiverRunning {
-		return reconcile.Result{}, h.moved(ctx, peer, vmop, receiver)
+	if receiverArrivalReported(receiver) {
+		done, err := h.moved(ctx, peer, vmop, receiver)
+		if !done && err == nil {
+			return reconcile.Result{RequeueAfter: peerRequeue}, nil
+		}
+
+		return reconcile.Result{}, err
 	}
-	// The peer says its VM has not run: there is nothing to wait for, the guest is gone with the switchover.
-	failedInPeer := receiver != nil && receiver.Status.Phase == intvirtv1alpha1.ReceiverFailed && !receiver.Status.ReceiverStarted
+
+	failedInPeer := receiver != nil && receiver.Status.Phase == intvirtv1alpha1.ReceiverFailed
 
 	switched := src.CreationTimestamp.Time
 	if src.Status.MigrationState != nil && src.Status.MigrationState.EndTimestamp != nil {
@@ -722,16 +741,20 @@ func (h PeerMigrationHandler) finish(ctx context.Context, peer client.Client, vm
 	}
 
 	if !failedInPeer && time.Since(switched) <= peerConfirmTimeout {
-		if !commonvmop.IsFinished(vmop) {
-			h.progress(vmop, vmopcondition.ReasonWaitingForPeer, fmt.Sprintf("Waiting for peer cluster %q to confirm that the virtual machine runs there.", commonvmop.PeerName(vmop)))
-		}
-
+		h.waitForPeerRunning(vmop)
 		return reconcile.Result{RequeueAfter: peerRequeue}, nil
 	}
-	// The guest arrived, the receiving migration succeeded there; only the regular handling of the VM in
-	// the peer lags behind. The move is complete.
-	if receiver != nil && receiver.Status.ReceiverStarted {
-		return reconcile.Result{}, h.moved(ctx, peer, vmop, receiver)
+
+	if receiver != nil {
+		arrived, err := h.receiverArrived(ctx, peer, receiver)
+		if err != nil {
+			return reconcile.Result{}, err
+		}
+
+		if arrived {
+			h.waitForPeerRunning(vmop)
+			return reconcile.Result{RequeueAfter: peerRequeue}, nil
+		}
 	}
 
 	msg := fmt.Sprintf("Peer cluster %q did not confirm in %s that the virtual machine runs there; the virtual machine is kept stopped in this cluster. Check peer cluster %[1]q: if the virtual machine runs there, delete it in this cluster; if not, start it here.", commonvmop.PeerName(vmop), peerConfirmTimeout)
@@ -744,8 +767,13 @@ func (h PeerMigrationHandler) finish(ctx context.Context, peer client.Client, vm
 
 		msg = fmt.Sprintf("Peer cluster %q did not start the virtual machine after the switchover: %s. The virtual machine is kept stopped in this cluster; start it here.", commonvmop.PeerName(vmop), why)
 
-		if err := peer.Delete(ctx, receiver); client.IgnoreNotFound(err) != nil {
+		gone, timedOut, err := h.removeReceiver(ctx, peer, receiver)
+		if err != nil {
 			return reconcile.Result{}, err
+		}
+
+		if !gone && !timedOut {
+			return reconcile.Result{RequeueAfter: peerRequeue}, nil
 		}
 	}
 
@@ -795,6 +823,11 @@ func (h PeerMigrationHandler) releaseOnDeletionTimeout(ctx context.Context, vmop
 	peerName := commonvmop.PeerName(vmop)
 	if peerClient, err := h.peers.Client(ctx, peerName); err == nil {
 		if receiver, err := h.ownReceiver(ctx, peerClient, vmop); err == nil && receiver != nil {
+			arrived, err := h.receiverArrived(ctx, peerClient, receiver)
+			if err != nil || arrived {
+				return false, err
+			}
+
 			_ = peerClient.Delete(ctx, receiver)
 		}
 	}
@@ -886,16 +919,30 @@ func (h PeerMigrationHandler) releaseVMWithManualPolicy(ctx context.Context, vmo
 	return h.client.Patch(ctx, &kvvm, client.RawPatch(types.MergePatchType, patch))
 }
 
-// moved ends the operation as a move: the guest runs in the peer, so the VM here and the request there go.
-func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) error {
-	if err := h.deleteSource(ctx, vmop); err != nil {
-		return err
+func (h PeerMigrationHandler) waitForPeerRunning(vmop *v1alpha2.VirtualMachineOperation) {
+	if !commonvmop.IsFinished(vmop) {
+		h.progress(vmop, vmopcondition.ReasonWaitingForPeer, fmt.Sprintf("Waiting for peer cluster %q to confirm that the virtual machine runs there.", commonvmop.PeerName(vmop)))
 	}
-	// Remove the request on arrival: it keeps the VM name busy in the peer.
-	// ReceiverStarted means the guest arrived even before the peer lifts the receive mode.
-	if receiver != nil && (receiver.Status.ReceiverStarted || receiver.Status.Phase == intvirtv1alpha1.ReceiverRunning) {
+}
+
+// moved removes the source only after the receiver has confirmed a running guest.
+func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+	if receiver.Status.Phase != intvirtv1alpha1.ReceiverRunning {
+		h.waitForPeerRunning(vmop)
+		return false, nil
+	}
+
+	if err := h.deleteSource(ctx, vmop); err != nil {
+		return false, err
+	}
+
+	if err := h.releaseReceiver(ctx, peer, receiver); err != nil {
+		return false, err
+	}
+
+	if receiver.DeletionTimestamp.IsZero() {
 		if err := peer.Delete(ctx, receiver); client.IgnoreNotFound(err) != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -904,7 +951,19 @@ func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmo
 	h.recorder.Event(vmop, corev1.EventTypeNormal, v1alpha2.ReasonVMOPSucceeded, msg)
 	controllerutil.RemoveFinalizer(vmop, v1alpha2.FinalizerVMOPCleanup)
 
-	return nil
+	return true, nil
+}
+
+// releaseReceiver acknowledges a result while preserving the receiving controller's cleanup finalizer.
+func (h PeerMigrationHandler) releaseReceiver(ctx context.Context, peer client.Client, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) error {
+	if !controllerutil.ContainsFinalizer(receiver, peering.FinalizerSourceCleanup) {
+		return nil
+	}
+
+	patch := client.MergeFromWithOptions(receiver.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	controllerutil.RemoveFinalizer(receiver, peering.FinalizerSourceCleanup)
+
+	return client.IgnoreNotFound(peer.Patch(ctx, receiver, patch))
 }
 
 // deleteSource deletes the VM and its VirtualDisks here. The addresses the VM got automatically go with it;
@@ -997,13 +1056,13 @@ func (h PeerMigrationHandler) rollback(ctx context.Context, peer client.Client, 
 	// The guest may have arrived while the migration here still runs (it may never learn the end when the
 	// synchronization breaks): there is nothing to undo then, the move is finished.
 	if receiver != nil {
-		received, err := h.receiverMigrationSucceeded(ctx, peer, receiver)
+		arrived, err := h.receiverArrived(ctx, peer, receiver)
 		if err != nil {
 			return false, err
 		}
 
-		if receiver.Status.ReceiverStarted || received {
-			return true, h.moved(ctx, peer, vmop, receiver)
+		if arrived {
+			return h.moved(ctx, peer, vmop, receiver)
 		}
 	}
 
@@ -1016,15 +1075,8 @@ func (h PeerMigrationHandler) rollback(ctx context.Context, peer client.Client, 
 	}
 
 	if receiver != nil {
-		// Wait for receiver cleanup before releasing the source to prevent both copies from running.
-		// releaseOnDeletionTimeout handles an unresponsive peer.
-		if receiver.DeletionTimestamp.IsZero() {
-			if err = peer.Delete(ctx, receiver); client.IgnoreNotFound(err) != nil {
-				return false, err
-			}
-		}
-
-		return false, nil
+		_, _, err = h.removeReceiver(ctx, peer, receiver)
+		return false, err
 	}
 
 	_, err = h.release(ctx, vmop)
@@ -1032,9 +1084,16 @@ func (h PeerMigrationHandler) rollback(ctx context.Context, peer client.Client, 
 	return true, err
 }
 
-// receiverMigrationSucceeded tells whether the guest has arrived in the peer: the receiving migration
-// succeeded there, even if the request has not been marked or has already gone.
-func (h PeerMigrationHandler) receiverMigrationSucceeded(ctx context.Context, peer client.Client, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+func receiverArrivalReported(receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) bool {
+	return receiver != nil && (receiver.Status.ReceiverStarted || receiver.Status.Phase == intvirtv1alpha1.ReceiverRunning)
+}
+
+// receiverArrived also checks the receiving migration in case the receiver has yet to report arrival.
+func (h PeerMigrationHandler) receiverArrived(ctx context.Context, peer client.Client, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+	if receiverArrivalReported(receiver) {
+		return true, nil
+	}
+
 	if peer == nil || receiver == nil {
 		return false, nil
 	}
@@ -1135,13 +1194,13 @@ func (h PeerMigrationHandler) cleanupFailed(ctx context.Context, vmop *v1alpha2.
 	}
 
 	if receiver != nil {
-		received, err := h.receiverMigrationSucceeded(ctx, peerClient, receiver)
+		arrived, err := h.receiverArrived(ctx, peerClient, receiver)
 		if err != nil {
 			return false, err
 		}
 
-		if receiver.Status.ReceiverStarted || received {
-			return true, h.moved(ctx, peerClient, vmop, receiver)
+		if arrived {
+			return h.moved(ctx, peerClient, vmop, receiver)
 		}
 	}
 
@@ -1156,13 +1215,13 @@ func (h PeerMigrationHandler) cleanupFailed(ctx context.Context, vmop *v1alpha2.
 	}
 
 	if receiver != nil {
-		received, err := h.receiverMigrationSucceeded(ctx, peerClient, receiver)
+		arrived, err := h.receiverArrived(ctx, peerClient, receiver)
 		if err != nil {
 			return false, err
 		}
 
-		if received {
-			return true, h.moved(ctx, peerClient, vmop, receiver)
+		if arrived {
+			return h.moved(ctx, peerClient, vmop, receiver)
 		}
 	}
 
@@ -1268,6 +1327,27 @@ func (h PeerMigrationHandler) removeReceiver(ctx context.Context, peer client.Cl
 
 	if receiver.DeletionTimestamp.IsZero() {
 		return false, false, nil
+	}
+
+	// The receiver records arrival before releasing local cleanup. A canceled receive is acknowledged only afterwards.
+	if !controllerutil.ContainsFinalizer(receiver, peering.FinalizerReceiverCleanup) && controllerutil.ContainsFinalizer(receiver, peering.FinalizerSourceCleanup) {
+		arrived, err := h.receiverArrived(ctx, peer, receiver)
+		if err != nil {
+			return false, false, err
+		}
+
+		if !arrived {
+			if err := h.releaseReceiver(ctx, peer, receiver); err != nil {
+				return false, false, err
+			}
+
+			var current intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+			if err := peer.Get(ctx, client.ObjectKeyFromObject(receiver), &current); err != nil {
+				return k8serrors.IsNotFound(err), false, client.IgnoreNotFound(err)
+			}
+
+			receiver = &current
+		}
 	}
 
 	return false, time.Since(receiver.DeletionTimestamp.Time) > peerRequestTimeout, nil

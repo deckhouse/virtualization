@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/deckhouse/virtualization-controller/pkg/controller/peering"
 	intvirtv1alpha1 "github.com/deckhouse/virtualization/api/internalvirtualization/v1alpha1"
 )
 
@@ -121,6 +122,62 @@ var _ = Describe("migration receiver webhook", func() {
 		Entry("the controller here removes the finalizer", "system:serviceaccount:d8-virtualization:virtualization-controller", nil,
 			func(r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) { r.Finalizers = nil }, true),
 	)
+	DescribeTable("allows only the source peer to manage its own cleanup finalizer",
+		func(installed bool, actor string, arrived, deleting bool, finalizers []string, allowed bool) {
+			oldR := receiver(`{}`, `{}`)
+			oldR.Spec.SourcePeer = "cluster-a"
+
+			oldR.Finalizers = []string{peering.FinalizerReceiverCleanup}
+			if installed {
+				oldR.Finalizers = append(oldR.Finalizers, peering.FinalizerSourceCleanup)
+			}
+
+			oldR.Status.ReceiverStarted = arrived
+
+			if deleting {
+				now := metav1.Now()
+				oldR.DeletionTimestamp = &now
+			}
+
+			newR := oldR.DeepCopy()
+			newR.Finalizers = finalizers
+			ctx := admission.NewContextWithRequest(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+				UserInfo: authnv1.UserInfo{Username: "peer", Groups: []string{"peering:peer:" + actor + ":cap:virtualization"}},
+			}})
+
+			_, err := NewMigrationReceiverValidator().ValidateUpdate(ctx, oldR, newR)
+			if allowed {
+				Expect(err).NotTo(HaveOccurred())
+			} else {
+				Expect(err).To(HaveOccurred())
+			}
+		},
+		Entry("installs before transfer", false, "cluster-a", false, false, []string{peering.FinalizerReceiverCleanup, peering.FinalizerSourceCleanup}, true),
+		Entry("acknowledges arrival during deletion", true, "cluster-a", true, true, []string{peering.FinalizerReceiverCleanup}, true),
+		Entry("cannot remove local cleanup", true, "cluster-a", true, true, []string{}, false),
+		Entry("cannot add another finalizer", true, "cluster-a", false, false, []string{peering.FinalizerReceiverCleanup, peering.FinalizerSourceCleanup, "test/other"}, false),
+		Entry("cannot acknowledge another peer's result", true, "cluster-b", true, true, []string{peering.FinalizerReceiverCleanup}, false),
+		Entry("cannot install after arrival", false, "cluster-a", true, false, []string{peering.FinalizerReceiverCleanup, peering.FinalizerSourceCleanup}, false),
+		Entry("cannot install during deletion", false, "cluster-a", false, true, []string{peering.FinalizerReceiverCleanup, peering.FinalizerSourceCleanup}, false),
+		Entry("cannot install for another peer", false, "cluster-b", false, false, []string{peering.FinalizerReceiverCleanup, peering.FinalizerSourceCleanup}, false),
+	)
+
+	It("rejects the source cleanup finalizer when the receiver is already Running", func() {
+		oldR := receiver(`{}`, `{}`)
+		oldR.Spec.SourcePeer = "cluster-a"
+		oldR.Finalizers = []string{peering.FinalizerReceiverCleanup}
+		oldR.Status.Phase = intvirtv1alpha1.ReceiverRunning
+
+		newR := oldR.DeepCopy()
+		newR.Finalizers = append(newR.Finalizers, peering.FinalizerSourceCleanup)
+		ctx := admission.NewContextWithRequest(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
+			UserInfo: authnv1.UserInfo{Username: "peer", Groups: []string{"peering:peer:cluster-a:cap:virtualization"}},
+		}})
+
+		_, err := NewMigrationReceiverValidator().ValidateUpdate(ctx, oldR, newR)
+		Expect(err).To(MatchError(ContainSubstring("before the virtual machine arrives")))
+	})
+
 	It("refreshes only synchronization inputs and keeps identity and templates immutable", func() {
 		oldR := receiver(`{}`, `{}`)
 		oldR.Spec.SourcePeer = "a"
