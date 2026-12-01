@@ -272,9 +272,6 @@ var _ = Describe("VirtualMachineAdditionalNetworkInterfaces", Label(label.SIGCom
 				util.RebootVirtualMachineByVMOP(f, vm)
 
 				err = vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-				if err != nil {
-					util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(vm))
-				}
 
 				Expect(err).NotTo(HaveOccurred())
 				err = vmObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)
@@ -431,9 +428,6 @@ var _ = Describe("VirtualMachineAdditionalNetworkInterfaces", Label(label.SIGCom
 				util.RebootVirtualMachineByVMOP(f, testVM)
 
 				err := vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-				if err != nil {
-					util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(testVM))
-				}
 
 				Expect(err).NotTo(HaveOccurred())
 				waitForMachine(vmObs)

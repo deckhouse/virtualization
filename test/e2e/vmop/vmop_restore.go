@@ -464,12 +464,6 @@ func (t *restoreModeTest) WaitVMRebooted(ctx context.Context, previousRunningTim
 	GinkgoHelper()
 
 	err := t.VMObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), timeout)
-	if err != nil {
-		// The reboot may be lost by the controller when the virt-launcher pod
-		// disappears before it is reconciled; surface that as a skip, exactly
-		// like util.UntilVirtualMachineRebooted did.
-		util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(t.VM))
-	}
 
 	Expect(err).NotTo(HaveOccurred(), "virtual machine %s should be rebooted", t.VM.Name)
 }

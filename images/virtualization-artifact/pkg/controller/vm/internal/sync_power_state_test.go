@@ -568,3 +568,179 @@ var _ = Describe("Start-on-create handoff for AlwaysOnUnlessStoppedManually", fu
 		Expect(fakeClient.Get(ctx, key, &virtv1.VirtualMachineInstance{})).To(MatchError(k8serrors.IsNotFound, "not found"))
 	})
 })
+
+var _ = Describe("Completed instance left behind", func() {
+	var (
+		ctx          context.Context
+		recorderMock *eventrecord.EventRecorderLoggerMock
+		stopMessages []string
+		vm           *v1alpha2.VirtualMachine
+		kvvm         *virtv1.VirtualMachine
+		kvvmi        *virtv1.VirtualMachineInstance
+		vmPod        *corev1.Pod
+		key          types.NamespacedName
+	)
+
+	startRequest := virtv1.VirtualMachineStateChangeRequest{Action: virtv1.StartRequest}
+	stopRequest := virtv1.VirtualMachineStateChangeRequest{Action: virtv1.StopRequest}
+
+	BeforeEach(func() {
+		ctx = testutil.ContextBackgroundWithNoOpLogger()
+		key = types.NamespacedName{Namespace: "vm", Name: "ns"}
+		vm, kvvm, kvvmi, vmPod = createObjectsForPowerstateTest(key)
+		stopMessages = nil
+
+		recorderMock = &eventrecord.EventRecorderLoggerMock{
+			EventfFunc: func(_ client.Object, _, reason, _ string, args ...interface{}) {
+				if reason == v1alpha2.ReasonVMStopped && len(args) == 1 {
+					stopMessages = append(stopMessages, args[0].(string))
+				}
+			},
+			WithLoggingFunc: func(logger eventrecord.InfoLogger) eventrecord.EventRecorderLogger {
+				return recorderMock
+			},
+		}
+	})
+
+	newHandler := func(withPod bool) (*SyncPowerStateHandler, state.VirtualMachineState) {
+		GinkgoHelper()
+
+		objs := []client.Object{kvvm, kvvmi}
+		if withPod {
+			objs = append(objs, vmPod)
+		}
+
+		_, _, vmState := setupEnvironment(vm, objs...)
+
+		return NewSyncPowerStateHandler(nil, recorderMock), vmState
+	}
+
+	DescribeTable("Manual policy",
+		func(phase virtv1.VirtualMachineInstancePhase, deleting bool, requests []virtv1.VirtualMachineStateChangeRequest, info powerstate.ShutdownInfo, expected VMAction) {
+			kvvmi.Status.Phase = phase
+			if deleting {
+				kvvmi.DeletionTimestamp = ptr.To(metav1.Now())
+				kvvmi.Finalizers = []string{"test"}
+			}
+
+			kvvm.Status.StateChangeRequests = requests
+
+			h, vmState := newHandler(true)
+
+			Expect(h.handleManualPolicy(ctx, vmState, kvvm, kvvmi, true, info)).To(Equal(expected))
+		},
+		// A start queued over a completed instance: KubeVirt waits for the instance to go.
+		Entry("guest reboot, start queued", virtv1.Succeeded, false,
+			[]virtv1.VirtualMachineStateChangeRequest{startRequest},
+			powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestResetReason}, Stop),
+		Entry("shutdown reason lost with the pod, start queued", virtv1.Succeeded, false,
+			[]virtv1.VirtualMachineStateChangeRequest{startRequest}, powerstate.ShutdownInfo{}, Stop),
+		Entry("failed instance, start queued", virtv1.Failed, false,
+			[]virtv1.VirtualMachineStateChangeRequest{startRequest}, powerstate.ShutdownInfo{}, Stop),
+		Entry("instance already deleting, start queued", virtv1.Succeeded, true,
+			[]virtv1.VirtualMachineStateChangeRequest{startRequest}, powerstate.ShutdownInfo{}, Nothing),
+
+		// Unchanged branches.
+		Entry("restart in progress", virtv1.Succeeded, false,
+			[]virtv1.VirtualMachineStateChangeRequest{stopRequest, startRequest},
+			powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestResetReason}, Restart),
+		Entry("guest reboot, nothing queued", virtv1.Succeeded, false, nil,
+			powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestResetReason}, Restart),
+		Entry("guest poweroff, nothing queued", virtv1.Succeeded, false, nil,
+			powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestShutdownReason}, Stop),
+		Entry("shutdown reason not read yet, nothing queued", virtv1.Succeeded, false, nil,
+			powerstate.ShutdownInfo{}, Nothing),
+		Entry("running instance, start queued", virtv1.Running, false,
+			[]virtv1.VirtualMachineStateChangeRequest{startRequest}, powerstate.ShutdownInfo{}, Nothing),
+	)
+
+	// The pod went away before it ran or before its shutdown reason was read: the completed
+	// instance would block every later start, so it goes and the machine stays stopped.
+	DescribeTable("Manual policy without the pod",
+		func(phase virtv1.VirtualMachineInstancePhase) {
+			kvvmi.Status.Phase = phase
+
+			h, vmState := newHandler(false)
+
+			Expect(h.handleManualPolicy(ctx, vmState, kvvm, kvvmi, true, powerstate.ShutdownInfo{})).To(Equal(Stop))
+			Expect(stopMessages).To(ConsistOf(stoppedForUnknownReasonMessage))
+		},
+		Entry("pod deleted before it ran", virtv1.Failed),
+		Entry("pod deleted after the guest stopped", virtv1.Succeeded),
+	)
+
+	It("removes the completed instance under a queued start", func() {
+		kvvmi.Status.Phase = virtv1.Succeeded
+		kvvm.Status.StateChangeRequests = []virtv1.VirtualMachineStateChangeRequest{startRequest}
+
+		fakeClient, _, vmState := setupEnvironment(vm, kvvm, kvvmi)
+		h := NewSyncPowerStateHandler(fakeClient, recorderMock)
+
+		Expect(h.syncPowerState(ctx, vmState, kvvm, v1alpha2.ManualPolicy)).To(Succeed())
+		Expect(fakeClient.Get(ctx, key, &virtv1.VirtualMachineInstance{})).To(MatchError(k8serrors.IsNotFound, "not found"))
+	})
+
+	DescribeTable("AlwaysOnUnlessStoppedManually policy",
+		func(withPod bool, info powerstate.ShutdownInfo, expected VMAction) {
+			kvvmi.Status.Phase = virtv1.Succeeded
+
+			h, vmState := newHandler(withPod)
+
+			action, err := h.handleAlwaysOnUnlessStoppedManuallyPolicy(ctx, vmState, kvvm, kvvmi, true, info)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(action).To(Equal(expected))
+		},
+		// The reason left with the pod: a poweroff from inside is possible, so the machine stays stopped.
+		Entry("pod gone with the shutdown reason", false, powerstate.ShutdownInfo{}, Stop),
+		Entry("pod not completed yet", true, powerstate.ShutdownInfo{}, Nothing),
+		Entry("guest poweroff", true, powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestShutdownReason}, Stop),
+		Entry("guest reboot", true, powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestResetReason}, Restart),
+		Entry("guest stopped, no reason and the pod not deleted", true, powerstate.ShutdownInfo{PodCompleted: true}, Stop),
+	)
+
+	// A deleted or evicted pod shuts the guest down through ACPI, and the guest reports
+	// guest-shutdown as for a poweroff from inside. Only the pod deletion tells it was not manual.
+	It("restarts a machine whose pod is being deleted although the guest reports guest-shutdown", func() {
+		kvvmi.Status.Phase = virtv1.Succeeded
+		vmPod.DeletionTimestamp = ptr.To(metav1.Now())
+		vmPod.Finalizers = []string{"test"}
+
+		h, vmState := newHandler(true)
+
+		action, err := h.handleAlwaysOnUnlessStoppedManuallyPolicy(ctx, vmState, kvvm, kvvmi, true,
+			powerstate.ShutdownInfo{PodCompleted: true, Reason: powerstate.GuestShutdownReason})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(action).To(Equal(Restart))
+	})
+
+	It("tells that the reason is unknown when the pod is gone", func() {
+		kvvmi.Status.Phase = virtv1.Succeeded
+
+		h, vmState := newHandler(false)
+
+		action, err := h.handleAlwaysOnUnlessStoppedManuallyPolicy(ctx, vmState, kvvm, kvvmi, true, powerstate.ShutdownInfo{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(action).To(Equal(Stop))
+		Expect(stopMessages).To(ConsistOf(stoppedForUnknownReasonMessage))
+	})
+
+	DescribeTable("stop event names who stopped the machine",
+		func(reason powerstate.GuestSignalReason, podDeleting bool, expected string) {
+			kvvmi.Status.Phase = virtv1.Succeeded
+
+			if podDeleting {
+				vmPod.DeletionTimestamp = ptr.To(metav1.Now())
+				vmPod.Finalizers = []string{"test"}
+			}
+
+			h, vmState := newHandler(true)
+
+			info := powerstate.ShutdownInfo{PodCompleted: true, Reason: reason, Pod: *vmPod}
+			Expect(h.handleManualPolicy(ctx, vmState, kvvm, kvvmi, true, info)).To(Equal(Stop))
+			Expect(stopMessages).To(ConsistOf(expected))
+		},
+		Entry("guest poweroff", powerstate.GuestShutdownReason, false, "Stop initiated from inside the guest VirtualMachine"),
+		Entry("pod terminated outside the guest", powerstate.GuestSignalReason(""), false, "The VirtualMachine was stopped from outside the guest OS."),
+		Entry("pod deleted, the guest reports guest-shutdown", powerstate.GuestShutdownReason, true, "The VirtualMachine was stopped from outside the guest OS."),
+	)
+})

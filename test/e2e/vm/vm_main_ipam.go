@@ -150,7 +150,7 @@ var _ = Describe("VirtualMachineMainIPAM", Serial, Label(label.SIGCompute, prech
 		})
 
 		By("Restart VM and verify the same address is kept", func() {
-			restartMainIPAMVM(ctx, f, testVM, testVMObs)
+			restartMainIPAMVM(f, testVM, testVMObs)
 
 			eventually.UntilAssertion(func(g Gomega) {
 				updated := refreshVM(ctx, f, testVM)
@@ -309,7 +309,7 @@ var _ = Describe("VirtualMachineMainIPAM", Serial, Label(label.SIGCompute, prech
 		})
 
 		By("Restart the VM and verify the new pod gets the Main interface spec with the same address", func() {
-			restartMainIPAMVM(ctx, f, testVM, testVMObs)
+			restartMainIPAMVM(f, testVM, testVMObs)
 
 			updated := refreshVM(ctx, f, testVM)
 			Expect(updated.Status.IPAddress).To(Equal(vmipAddress))
@@ -329,7 +329,7 @@ var _ = Describe("VirtualMachineMainIPAM", Serial, Label(label.SIGCompute, prech
 		})
 
 		By("Restart the VM and verify it runs on the mirror with the same address", func() {
-			restartMainIPAMVM(ctx, f, testVM, testVMObs)
+			restartMainIPAMVM(f, testVM, testVMObs)
 
 			eventually.UntilAssertion(func(g Gomega) {
 				updated := refreshVM(ctx, f, testVM)
@@ -505,13 +505,13 @@ func getSDNIPAddress(ctx context.Context, g Gomega, ns, name string) *sdnapi.IPA
 	return ipa
 }
 
-func restartMainIPAMVM(ctx context.Context, f *framework.Framework, vm *v1alpha2.VirtualMachine, vmObs vmobs.Observer) {
+func restartMainIPAMVM(f *framework.Framework, vm *v1alpha2.VirtualMachine, vmObs vmobs.Observer) {
 	GinkgoHelper()
 
 	previousRunningTime := time.Now()
-	//nolint:contextcheck // RebootVirtualMachineByVMOP creates the VMOP on its own context
+
 	util.RebootVirtualMachineByVMOP(f, vm)
-	expectVMRebooted(ctx, vmObs, vm, previousRunningTime, framework.LongTimeout)
+	expectVMRebooted(vmObs, previousRunningTime, framework.LongTimeout)
 	Expect(vmObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)).To(Succeed())
 }
 

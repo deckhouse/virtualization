@@ -19,6 +19,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,10 @@ import (
 )
 
 const lifecycleHandlerName = "LifecycleHandler"
+
+// inProgressRecheckInterval wakes an operation whose machine sits in the same phase: a start that
+// gave up leaves no phase change behind to wake it.
+const inProgressRecheckInterval = 10 * time.Second
 
 type Base interface {
 	Init(vmop *v1alpha2.VirtualMachineOperation)
@@ -105,7 +110,13 @@ func (h LifecycleHandler) Handle(ctx context.Context, vmop *v1alpha2.VirtualMach
 	// Synchronize conditions to the VMOP.
 	if isOperationInProgress(vmop) {
 		log.Debug("Operation in progress, check if VM is completed", "vm.phase", vm.Status.Phase, "vmop.phase", vmop.Status.Phase)
-		return reconcile.Result{}, h.syncOperationComplete(ctx, vmop, svcOp)
+
+		done, err := h.syncOperationComplete(ctx, vmop, svcOp)
+		if err != nil || done {
+			return reconcile.Result{}, err
+		}
+
+		return reconcile.Result{RequeueAfter: inProgressRecheckInterval}, nil
 	}
 
 	// 4. VMOP is not in progress.
@@ -150,9 +161,8 @@ func (h LifecycleHandler) execute(ctx context.Context, vmop *v1alpha2.VirtualMac
 	if err != nil {
 		// 1.1 If the operation fails, set vmop to failed.
 		// The operation is never performed twice.
-		failMsg := fmt.Sprintf("Sending signal %q to VM", vmop.Spec.Type)
-		log.Debug(failMsg, logger.SlogErr(err))
-		failMsg = fmt.Sprintf("%s: %v", failMsg, err)
+		log.Error(fmt.Sprintf("Sending signal %q to VM", vmop.Spec.Type), logger.SlogErr(err))
+		failMsg := fmt.Sprintf("Failed to send the %s command to the VirtualMachine. Create the operation again.", vmop.Spec.Type)
 		h.recorder.Event(vmop, corev1.EventTypeWarning, v1alpha2.ReasonErrVMOPFailed, failMsg)
 
 		vmop.Status.Phase = v1alpha2.VMOPPhaseFailed
@@ -167,6 +177,8 @@ func (h LifecycleHandler) execute(ctx context.Context, vmop *v1alpha2.VirtualMac
 				Reason(vmopcondition.ReasonSignalSentError).
 				Status(metav1.ConditionFalse),
 			&vmop.Status.Conditions)
+
+		return
 	}
 
 	// 2. The Operation is successfully executed.
@@ -193,13 +205,13 @@ func (h LifecycleHandler) execute(ctx context.Context, vmop *v1alpha2.VirtualMac
 }
 
 // syncOperationComplete detects if operation is completed and VM has desired phase.
-func (h LifecycleHandler) syncOperationComplete(ctx context.Context, changed *v1alpha2.VirtualMachineOperation, svcOp service.Operation) error {
+func (h LifecycleHandler) syncOperationComplete(ctx context.Context, changed *v1alpha2.VirtualMachineOperation, svcOp service.Operation) (bool, error) {
 	completedCond := conditions.NewConditionBuilder(vmopcondition.TypeCompleted).
 		Generation(changed.GetGeneration())
 
 	isComplete, failureMessage, err := svcOp.IsComplete(ctx)
 	if err != nil {
-		return fmt.Errorf("check if operation is complete: %w", err)
+		return false, fmt.Errorf("check if operation is complete: %w", err)
 	}
 
 	if isComplete {
@@ -213,7 +225,7 @@ func (h LifecycleHandler) syncOperationComplete(ctx context.Context, changed *v1
 					Message(failureMessage),
 				&changed.Status.Conditions)
 
-			return nil
+			return true, nil
 		}
 
 		changed.Status.Phase = v1alpha2.VMOPPhaseCompleted
@@ -225,7 +237,7 @@ func (h LifecycleHandler) syncOperationComplete(ctx context.Context, changed *v1
 				Message(""),
 			&changed.Status.Conditions)
 
-		return nil
+		return true, nil
 	}
 
 	// Keep InProgress phase as-is (InProgress), set complete condition to false.
@@ -237,7 +249,7 @@ func (h LifecycleHandler) syncOperationComplete(ctx context.Context, changed *v1
 			Message("Wait until operation completed"),
 		&changed.Status.Conditions)
 
-	return err
+	return false, nil
 }
 
 func (h LifecycleHandler) recordEvent(ctx context.Context, vmop *v1alpha2.VirtualMachineOperation, vm *v1alpha2.VirtualMachine) {

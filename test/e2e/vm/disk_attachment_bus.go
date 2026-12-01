@@ -104,14 +104,7 @@ var _ = Describe("DiskAttachmentBus", Label(label.SIGCompute, precheck.NoPrechec
 
 		// Restart approval is Automatic here, so the controller reboots the VM
 		// itself; just wait for the reboot to complete.
-		key := crclient.ObjectKeyFromObject(vm)
-		util.SkipIfGuestPowerActionStuck(ctx, key)
-
 		err = vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-		if err != nil {
-			util.SkipIfGuestPowerActionStuck(ctx, key)
-		}
-
 		Expect(err).NotTo(HaveOccurred())
 		err = vmObs.WaitFor(vmobs.BeRunning(), framework.MiddleTimeout)
 		Expect(err).NotTo(HaveOccurred())

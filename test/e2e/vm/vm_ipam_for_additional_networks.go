@@ -124,9 +124,6 @@ var _ = Describe("VirtualMachineIPAMForAdditionalNetworks", Label(label.SIGCompu
 				util.RebootVirtualMachineByVMOP(f, testVM)
 
 				err := testVMObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-				if err != nil {
-					util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(testVM))
-				}
 
 				Expect(err).NotTo(HaveOccurred())
 				err = testVMObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)
@@ -196,9 +193,6 @@ var _ = Describe("VirtualMachineIPAMForAdditionalNetworks", Label(label.SIGCompu
 				util.RebootVirtualMachineByVMOP(f, testVM)
 
 				err := testVMObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-				if err != nil {
-					util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(testVM))
-				}
 
 				Expect(err).NotTo(HaveOccurred())
 				err = testVMObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)

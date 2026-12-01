@@ -109,14 +109,7 @@ var _ = Describe("VirtualMachineConfiguration", Label(label.SIGCompute, precheck
 
 		By("Waiting for VM to be rebooted")
 
-		key := crclient.ObjectKeyFromObject(t.VM)
-		util.SkipIfGuestPowerActionStuck(ctx, key)
-
 		err = vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), framework.LongTimeout)
-		if err != nil {
-			util.SkipIfGuestPowerActionStuck(ctx, key)
-		}
-
 		Expect(err).NotTo(HaveOccurred())
 		err = vmObs.WaitFor(vmobs.BeRunning(), framework.MiddleTimeout)
 		Expect(err).NotTo(HaveOccurred())

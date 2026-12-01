@@ -144,7 +144,7 @@ var _ = Describe("PowerState", Label(label.SIGCompute, precheck.NoPrecheck), fun
 				util.StartVirtualMachine(ctx, f, t.VM)
 				// A cold start brings up the launcher pod and attaches four block
 				// devices through CSI, which outruns a minute under a parallel run.
-				expectVMRunningSkippingStuckGuestShutdown(ctx, vmObs, t.VM, framework.LongTimeout)
+				expectVMRunning(vmObs, framework.LongTimeout)
 				// The hotplugged disk is re-attached from scratch after a cold start,
 				// through the same CSI path as the boot devices.
 				err := vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)
@@ -164,7 +164,7 @@ var _ = Describe("PowerState", Label(label.SIGCompute, precheck.NoPrecheck), fun
 
 			switch t.VM.Spec.RunPolicy {
 			case v1alpha2.AlwaysOnPolicy:
-				expectVMRebooted(ctx, vmObs, t.VM, runningLastTransitionTime, framework.LongTimeout)
+				expectVMRebooted(vmObs, runningLastTransitionTime, framework.LongTimeout)
 				err := vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)
 				Expect(err).NotTo(HaveOccurred())
 				eventually.SSHReadyAsRoot(f, t.VM, framework.LongTimeout)
@@ -179,7 +179,7 @@ var _ = Describe("PowerState", Label(label.SIGCompute, precheck.NoPrecheck), fun
 				util.StartVirtualMachine(ctx, f, t.VM)
 				// A cold start brings up the launcher pod and attaches four block
 				// devices through CSI, which outruns a minute under a parallel run.
-				expectVMRunningSkippingStuckGuestShutdown(ctx, vmObs, t.VM, framework.LongTimeout)
+				expectVMRunning(vmObs, framework.LongTimeout)
 				// The hotplugged disk is re-attached from scratch after a cold start,
 				// through the same CSI path as the boot devices.
 				err := vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)
@@ -209,7 +209,7 @@ var _ = Describe("PowerState", Label(label.SIGCompute, precheck.NoPrecheck), fun
 
 			err = vmopRestartObs.WaitFor(vmopobs.BeCompleted(), framework.LongTimeout)
 			Expect(err).NotTo(HaveOccurred())
-			expectVMRebooted(ctx, vmObs, t.VM, runningLastTransitionTime, framework.MiddleTimeout)
+			expectVMRebooted(vmObs, runningLastTransitionTime, framework.MiddleTimeout)
 
 			err = vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)
 			Expect(err).NotTo(HaveOccurred())
@@ -225,7 +225,7 @@ var _ = Describe("PowerState", Label(label.SIGCompute, precheck.NoPrecheck), fun
 
 			rebootGuestAsRoot(f, t.VM)
 
-			expectVMRebooted(ctx, vmObs, t.VM, runningLastTransitionTime, framework.LongTimeout)
+			expectVMRebooted(vmObs, runningLastTransitionTime, framework.LongTimeout)
 			err = vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)
 			Expect(err).NotTo(HaveOccurred())
 			eventually.SSHReadyAsRoot(f, t.VM, framework.LongTimeout)
@@ -355,33 +355,18 @@ func rebootGuestAsRoot(f *framework.Framework, vm *v1alpha2.VirtualMachine) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// expectVMRunningSkippingStuckGuestShutdown waits, via the VM Observer, for
-// the VirtualMachine to become Running. When the wait fails it first checks
-// for the known lost-guest-shutdown-reason controller race and skips the spec
-// in that case (see util.SkipIfGuestPowerActionStuck for the details).
-func expectVMRunningSkippingStuckGuestShutdown(ctx context.Context, vmObs vmobs.Observer, vm *v1alpha2.VirtualMachine, timeout time.Duration) {
+// expectVMRunning waits, via the VM Observer, for the VirtualMachine to become Running.
+func expectVMRunning(vmObs vmobs.Observer, timeout time.Duration) {
 	GinkgoHelper()
 
-	err := vmObs.WaitFor(vmobs.BeRunning(), timeout)
-	if err != nil {
-		util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(vm))
-	}
-
-	Expect(err).NotTo(HaveOccurred())
+	Expect(vmObs.WaitFor(vmobs.BeRunning(), timeout)).To(Succeed())
 }
 
 // expectVMRebooted waits, via the VM Observer, until the VirtualMachine is
 // Running with a Running-condition transition newer than previousRunningTime,
-// i.e. the guest went down and came back. When the wait fails it first checks
-// for the known lost-guest-shutdown-reason controller race and skips the spec
-// in that case.
-func expectVMRebooted(ctx context.Context, vmObs vmobs.Observer, vm *v1alpha2.VirtualMachine, previousRunningTime time.Time, timeout time.Duration) {
+// i.e. the guest went down and came back.
+func expectVMRebooted(vmObs vmobs.Observer, previousRunningTime time.Time, timeout time.Duration) {
 	GinkgoHelper()
 
-	err := vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), timeout)
-	if err != nil {
-		util.SkipIfGuestPowerActionStuck(ctx, crclient.ObjectKeyFromObject(vm))
-	}
-
-	Expect(err).NotTo(HaveOccurred())
+	Expect(vmObs.WaitFor(vmobs.BeRebootedAfter(previousRunningTime), timeout)).To(Succeed())
 }

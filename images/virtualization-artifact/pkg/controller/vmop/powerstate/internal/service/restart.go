@@ -91,16 +91,26 @@ func (o RestartOperation) GetInProgressReason() vmopcondition.ReasonCompleted {
 func (o RestartOperation) IsComplete(ctx context.Context) (bool, string, error) {
 	key := virtualMachineKeyByVmop(o.vmop)
 
-	kvvmi := &virtv1.VirtualMachineInstance{}
-	if err := o.client.Get(ctx, key, kvvmi); err != nil {
+	vm := &v1alpha2.VirtualMachine{}
+	if err := o.client.Get(ctx, key, vm); err != nil {
 		return false, "", client.IgnoreNotFound(err)
 	}
 
-	vm := &v1alpha2.VirtualMachine{}
-	if err := o.client.Get(ctx, key, vm); err != nil {
+	kvvmi := &virtv1.VirtualMachineInstance{}
+
+	err := o.client.Get(ctx, key, kvvmi)
+	switch {
+	case err == nil:
+		return vm.Status.Phase == v1alpha2.MachineRunning &&
+			genericservice.IsAfterSignalSentOrCreation(kvvmi.GetCreationTimestamp().Time, o.vmop), "", nil
+	case !apierrors.IsNotFound(err):
 		return false, "", err
 	}
 
-	return kvvmi != nil && vm.Status.Phase == v1alpha2.MachineRunning &&
-		genericservice.IsAfterSignalSentOrCreation(kvvmi.GetCreationTimestamp().Time, o.vmop), "", nil
+	stopped, err := stoppedBeforeRunning(ctx, o.client, o.vmop, vm)
+	if err != nil || !stopped {
+		return false, "", err
+	}
+
+	return true, stoppedBeforeRunningMessage, nil
 }

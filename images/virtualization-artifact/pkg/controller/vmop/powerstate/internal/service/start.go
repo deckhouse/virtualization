@@ -70,5 +70,15 @@ func (o StartOperation) IsComplete(ctx context.Context) (bool, string, error) {
 		return false, "", client.IgnoreNotFound(err)
 	}
 
-	return vm.Status.Phase == v1alpha2.MachineRunning, "", nil
+	// The guest may have run and shut itself down before this check: the start still happened.
+	if vm.Status.Phase == v1alpha2.MachineRunning || ranSince(vm, signalSentAt(o.vmop)) {
+		return true, "", nil
+	}
+
+	stopped, err := stoppedBeforeRunning(ctx, o.client, o.vmop, vm)
+	if err != nil || !stopped {
+		return false, "", err
+	}
+
+	return true, stoppedBeforeRunningMessage, nil
 }

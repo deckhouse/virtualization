@@ -266,6 +266,12 @@ func (h *SyncPowerStateHandler) handleManualPolicy(
 		}
 	}
 
+	// KubeVirt starts a Manual machine only when no instance exists, so a queued start waits
+	// for the completed instance to go. Whatever stopped the guest, the queued start wins.
+	if kvvmiCompleted(kvvmi) && kvvmi.DeletionTimestamp == nil && hasOnlyStartRequest(kvvm) {
+		return Stop
+	}
+
 	if kvvm.Annotations[annotations.AnnVMRestartRequested] == "true" && kvvmi.Status.Phase == virtv1.Running {
 		h.recordRestartEventf(ctx, s.VirtualMachine().Current(), "Restart initiated "+
 			"by VirtualMachineOparation for Manual runPolicy")
@@ -279,10 +285,27 @@ func (h *SyncPowerStateHandler) handleManualPolicy(
 			return Restart
 		}
 
-		h.recordStopEventf(ctx, s.VirtualMachine().Current(), "Stop initiated from inside "+
-			"the guest VirtualMachine")
+		h.recordStopEventf(ctx, s.VirtualMachine().Current(), stopReasonMessage(shutdownInfo))
 
 		return Stop
+	}
+
+	// The pod is gone without telling why the guest stopped, for example it was deleted before
+	// it ran. Nothing else will act on the completed instance, and the instance keeps the next
+	// start from running: remove it, the machine stays stopped.
+	if kvvmiCompleted(kvvmi) && kvvmi.DeletionTimestamp == nil {
+		vmPod, err := s.Pod(ctx)
+		if err != nil {
+			logger.FromContext(ctx).Error("Get the pod of the virtual machine", logger.SlogErr(err))
+
+			return Nothing
+		}
+
+		if vmPod == nil {
+			h.recordStopEventf(ctx, s.VirtualMachine().Current(), stoppedForUnknownReasonMessage)
+
+			return Stop
+		}
 	}
 
 	return Nothing
@@ -397,23 +420,29 @@ func (h *SyncPowerStateHandler) handleAlwaysOnUnlessStoppedManuallyPolicy(
 					"the guest VirtualMachine for AlwaysOnUnlessStoppedManually runPolicy")
 
 				return Restart, nil
-			} else {
-				if vmPod == nil || !vmPod.GetObjectMeta().GetDeletionTimestamp().IsZero() {
-					h.recordRestartEventf(ctx, s.VirtualMachine().Current(), "Restart initiated by "+
-						"controller after the deletion of pod VirtualMachine for AlwaysOnUnlessStoppedManually runPolicy")
-
-					return Restart, nil
-				}
-
-				h.recordStopEventf(ctx, s.VirtualMachine().Current(), "Stop initiated from inside "+
-					"the guest VirtualMachine")
-
-				return Stop, nil
 			}
+
+			// A deleted pod shuts the guest down through ACPI, so the guest reports the same
+			// guest-shutdown as a poweroff from inside: only the pod deletion tells them apart.
+			if vmPod == nil || !vmPod.GetObjectMeta().GetDeletionTimestamp().IsZero() {
+				h.recordRestartEventf(ctx, s.VirtualMachine().Current(), "Restart initiated by "+
+					"controller after the deletion of pod VirtualMachine for AlwaysOnUnlessStoppedManually runPolicy")
+
+				return Restart, nil
+			}
+
+			h.recordStopEventf(ctx, s.VirtualMachine().Current(), stopReasonMessage(shutdownInfo))
+
+			return Stop, nil
 		}
 
+		// The pod took the shutdown reason with it. This is rare: the pod protection keeps the pod
+		// until its reason is read. The guest may have been powered off from inside on purpose, so
+		// the machine is not brought back; removing the instance only lets the next start run.
 		if vmPod == nil {
-			return Nothing, fmt.Errorf("failed to find VM pod")
+			h.recordStopEventf(ctx, s.VirtualMachine().Current(), stoppedForUnknownReasonMessage)
+
+			return Stop, nil
 		}
 	case virtv1.Failed:
 		h.recordRestartEventf(ctx, s.VirtualMachine().Current(), "Restart initiated by controller after "+
@@ -557,4 +586,24 @@ func (h *SyncPowerStateHandler) recordRestartEventf(ctx context.Context, obj cli
 
 func kvvmiCompleted(kvvmi *virtv1.VirtualMachineInstance) bool {
 	return kvvmi != nil && (kvvmi.Status.Phase == virtv1.Succeeded || kvvmi.Status.Phase == virtv1.Failed)
+}
+
+// hasOnlyStartRequest is false for a restart in progress: its stop request makes KubeVirt
+// remove the instance by itself.
+func hasOnlyStartRequest(kvvm *virtv1.VirtualMachine) bool {
+	return kvvm != nil &&
+		len(kvvm.Status.StateChangeRequests) == 1 &&
+		kvvm.Status.StateChangeRequests[0].Action == virtv1.StartRequest
+}
+
+const stoppedForUnknownReasonMessage = "The VirtualMachine stopped, and the reason is unknown. Start the VirtualMachine if it must run."
+
+// A deleted or evicted pod shuts the guest down through ACPI, and the guest reports guest-shutdown
+// as for a poweroff from inside, so a pod under deletion means the stop came from outside.
+func stopReasonMessage(info powerstate.ShutdownInfo) string {
+	if info.Reason == powerstate.GuestShutdownReason && info.Pod.DeletionTimestamp == nil {
+		return "Stop initiated from inside the guest VirtualMachine"
+	}
+
+	return "The VirtualMachine was stopped from outside the guest OS."
 }
