@@ -21,6 +21,7 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	"github.com/deckhouse/virtualization-dra/internal/cdi"
 	"github.com/deckhouse/virtualization-dra/internal/consts"
 )
 
@@ -48,7 +49,7 @@ func (d *Device) GetName(nodeName string) string {
 
 	hash := sha1.Sum([]byte(unhashed))
 
-	return fmt.Sprintf("pci-%s", hex.EncodeToString(hash[:]))
+	return cdi.PCIDeviceNamePrefix + hex.EncodeToString(hash[:])
 }
 
 func (d *Device) Validate() error {

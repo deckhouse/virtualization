@@ -119,7 +119,7 @@ func (o *draOptions) Run(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to create kubernetes client: %w", err)
 	}
 
-	pciCDIManager, err := cdi.NewManager(o.CDIRoot, "pci", o.DriverName, o.NodeName, "DRA_PCI")
+	pciCDIManager, err := cdi.NewManager(o.CDIRoot, "pci", o.DriverName, o.NodeName, "DRA_PCI", cdi.PCIDeviceNamePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to create CDI manager: %w", err)
 	}
