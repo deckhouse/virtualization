@@ -55,8 +55,10 @@ const (
 	// FinalizerReceiverCleanup keeps a request until the objects created for it are gone, when the VM has
 	// not run here.
 	FinalizerReceiverCleanup = "internal.virtualization.deckhouse.io/vmr-cleanup"
-	// FinalizerSourceCleanup retains the receive result until the source has handled it.
-	FinalizerSourceCleanup = "internal.virtualization.deckhouse.io/vmr-source-cleanup"
+	// FinalizerSourceCleanup retains the receive result until the source has handled it. The source removes
+	// it as a peer user, and Deckhouse lets only its own service accounts remove a finalizer containing
+	// "deckhouse.io", so the name must stay out of that domain.
+	FinalizerSourceCleanup = "virtualization.peer/vmr-source-cleanup"
 )
 
 // Reasons of a failed receive, for the source cluster.
