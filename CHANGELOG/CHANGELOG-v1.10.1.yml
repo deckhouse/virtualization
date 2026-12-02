@@ -1,4 +1,5 @@
 module:
   fixes:
     - summary: Require sdn >= 0.6.2 when the sdn module is enabled.
+      pull_request: "!29"
 

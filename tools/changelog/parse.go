@@ -41,10 +41,9 @@ type Entry struct {
 	Impact      string
 	ImpactLevel string
 
-	// Where the entry came from. collect fills these in; check works on an
-	// open merge request and needs neither.
+	// Where the entry came from. collect fills it in; check works on an open
+	// merge request and does not need it.
 	MRIID int
-	MRURL string
 }
 
 // rawEntry is one YAML document of a ```changes block.

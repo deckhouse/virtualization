@@ -233,7 +233,6 @@ func collectEntries(gitlab *GitLab, sections Sections, milestone string) (collec
 				}
 
 				entry.MRIID = mr.IID
-				entry.MRURL = mr.WebURL
 				result.entries = append(result.entries, entry)
 			}
 		}

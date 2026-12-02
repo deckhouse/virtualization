@@ -17,7 +17,6 @@ limitations under the License.
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,44 +43,40 @@ func fixtureSections() Sections {
 // low impact, a migration note of one line and of several, a summary that a
 // plain YAML scalar cannot carry, and two entries of the same section.
 func fixtureEntries() []Entry {
-	url := func(iid int) string {
-		return fmt.Sprintf("https://fox.flant.com/deckhouse/virtualization/virtualization/-/merge_requests/%d", iid)
-	}
-
 	return []Entry{
 		{
 			Section: "vm", Type: "feature", Summary: "Virtual machines can be migrated to a chosen node.",
-			MRIID: 101, MRURL: url(101),
+			MRIID: 101,
 		},
 		{
 			Section: "core", Type: "feature", Summary: "The image registry runs on containerd v2.",
 			ImpactLevel: levelHigh, Impact: "Every node restarts once during the update.",
-			MRIID: 102, MRURL: url(102),
+			MRIID: 102,
 		},
 		{
 			Section: "vd", Type: "fix", Summary: "Deleting a disk no longer leaves its volume claim behind.",
-			MRIID: 103, MRURL: url(103),
+			MRIID: 103,
 		},
 		{
 			Section: "vd", Type: "fix", Summary: "A disk of 253 characters can be created: the name is no longer cut.",
-			MRIID: 104, MRURL: url(104),
+			MRIID: 104,
 		},
 		{
 			Section: "core", Type: "chore", Summary: "Fixed vulnerabilities:\n- CVE-2026-46600\n- CVE-2025-27144",
-			MRIID: 105, MRURL: url(105),
+			MRIID: 105,
 		},
 		{
 			Section: "ci", Type: "fix", Summary: "The nightly pipeline runs the suite in parallel.",
-			MRIID: 106, MRURL: url(106),
+			MRIID: 106,
 		},
 		{
 			Section: "docs", Type: "docs", Summary: "The installation page lists the new setting.",
-			MRIID: 107, MRURL: url(107),
+			MRIID: 107,
 		},
 		{
 			Section: "cli", Type: "feature", Summary: "The inventory carries host variables.",
 			ImpactLevel: levelHigh, Impact: "Re-generate the inventory:\nd8 v ansible-inventory > hosts.yaml",
-			MRIID: 108, MRURL: url(108),
+			MRIID: 108,
 		},
 	}
 }
@@ -122,11 +117,11 @@ func TestGoldenFiles(t *testing.T) {
 // to get the summaries back unchanged. This is what quoting is for.
 func TestRenderedYAMLIsReadable(t *testing.T) {
 	entries := append(fixtureEntries(),
-		Entry{Section: "vm", Type: "fix", Summary: "fix: a colon and a #hash", MRIID: 201, MRURL: "url"},
-		Entry{Section: "vm", Type: "fix", Summary: "- a leading dash", MRIID: 202, MRURL: "url"},
-		Entry{Section: "vm", Type: "fix", Summary: "a trailing space ", MRIID: 203, MRURL: "url"},
-		Entry{Section: "vm", Type: "fix", Summary: "two\nlines", MRIID: 204, MRURL: "url"},
-		Entry{Section: "vm", Type: "fix", Summary: "<html> & \"quotes\"", MRIID: 205, MRURL: "url"},
+		Entry{Section: "vm", Type: "fix", Summary: "fix: a colon and a #hash", MRIID: 201},
+		Entry{Section: "vm", Type: "fix", Summary: "- a leading dash", MRIID: 202},
+		Entry{Section: "vm", Type: "fix", Summary: "a trailing space ", MRIID: 203},
+		Entry{Section: "vm", Type: "fix", Summary: "two\nlines", MRIID: 204},
+		Entry{Section: "vm", Type: "fix", Summary: "<html> & \"quotes\"", MRIID: 205},
 	)
 
 	var parsed map[string]map[string][]struct {
@@ -181,9 +176,9 @@ func TestRenderYAML(t *testing.T) {
 
 	t.Run("sections come alphabetically and entries newest first", func(t *testing.T) {
 		entries := []Entry{
-			{Section: "vm", Type: "fix", Summary: "older", MRIID: 5, MRURL: "url"},
-			{Section: "core", Type: "fix", Summary: "unrelated", MRIID: 6, MRURL: "url"},
-			{Section: "vm", Type: "fix", Summary: "newer", MRIID: 9, MRURL: "url"},
+			{Section: "vm", Type: "fix", Summary: "older", MRIID: 5},
+			{Section: "core", Type: "fix", Summary: "unrelated", MRIID: 6},
+			{Section: "vm", Type: "fix", Summary: "newer", MRIID: 9},
 		}
 
 		got := RenderYAML(entries, nil)
@@ -251,7 +246,7 @@ func TestRenderReleaseMarkdown(t *testing.T) {
 func TestMergeMinorMarkdown(t *testing.T) {
 	sections := fixtureSections()
 	entry := func(summary string, iid int) []Entry {
-		return []Entry{{Section: "vm", Type: "fix", Summary: summary, MRIID: iid, MRURL: "url"}}
+		return []Entry{{Section: "vm", Type: "fix", Summary: summary, MRIID: iid}}
 	}
 
 	first := MergeMinorMarkdown("", "v1.21", "v1.21.0",
@@ -326,7 +321,7 @@ func TestRendersTheReleasedFilesUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if strings.Contains(string(raw), ": >-") {
+		if strings.Contains(string(raw), ": >-") || strings.Contains(string(raw), "pull_request: https://github.com") {
 			continue
 		}
 
@@ -352,7 +347,7 @@ func TestRendersTheReleasedFilesUnchanged(t *testing.T) {
 
 // entriesOfReleasedFile reads a published changelog back into the entries that
 // produced it. The order of the file is the order the renderer has to produce,
-// so the merge request numbers are taken from the links and the file is
+// so the merge request numbers are taken from the files and the files are
 // expected to be sorted by them already.
 func entriesOfReleasedFile(raw []byte) ([]Entry, error) {
 	var parsed map[string]map[string][]struct {
@@ -369,14 +364,11 @@ func entriesOfReleasedFile(raw []byte) ([]Entry, error) {
 	for _, section := range sortedKeys(parsed) {
 		for bucket, changeType := range map[string]string{"features": "feature", "fixes": "fix"} {
 			for _, item := range parsed[section][bucket] {
-				iid := 0
-				if index := strings.LastIndex(item.PullRequest, "/"); index >= 0 {
-					iid, _ = strconv.Atoi(item.PullRequest[index+1:])
-				}
+				iid, _ := strconv.Atoi(strings.TrimPrefix(item.PullRequest, "!"))
 
 				entries = append(entries, Entry{
 					Section: section, Type: changeType, Summary: item.Summary,
-					Impact: item.Impact, MRIID: iid, MRURL: item.PullRequest,
+					Impact: item.Impact, MRIID: iid,
 				})
 			}
 		}

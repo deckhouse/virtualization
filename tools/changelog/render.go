@@ -38,7 +38,7 @@ import (
 //	<section>:
 //	  features:
 //	    - summary: <text>
-//	      pull_request: <merge request url>
+//	      pull_request: "!<merge request number>"
 //	      impact: <migration note, when the entry carries one>
 //	  fixes:
 //	    ...
@@ -101,7 +101,7 @@ func RenderYAML(entries []Entry, warn func(string)) string {
 			for _, entry := range items {
 				lines = append(lines,
 					"    - summary: "+yamlScalar(entry.Summary),
-					"      pull_request: "+entry.MRURL,
+					fmt.Sprintf("      pull_request: \"!%d\"", entry.MRIID),
 				)
 				lines = append(lines, impactLines(entry.Impact)...)
 			}
@@ -210,7 +210,7 @@ func RenderReleaseMarkdown(entries []Entry, sections Sections, milestone string)
 
 		items := make([]string, 0, len(matching))
 		for _, entry := range matching {
-			line := fmt.Sprintf("**[%s]** %s [!%d](%s)", entry.Section, entry.Summary, entry.MRIID, entry.MRURL)
+			line := fmt.Sprintf("**[%s]** %s !%d", entry.Section, entry.Summary, entry.MRIID)
 			if entry.Impact != "" {
 				line += "\n" + entry.Impact
 			}
@@ -262,8 +262,8 @@ func RenderMilestoneBlock(entries []Entry, sections Sections, milestone string) 
 	for _, section := range sortedKeys(grouped) {
 		lines = append(lines, "### "+section, "")
 		for _, entry := range grouped[section] {
-			lines = append(lines, fmt.Sprintf("- **%s** (%s): %s ([!%d](%s))",
-				entry.Type, sections.Level(entry), entry.Summary, entry.MRIID, entry.MRURL))
+			lines = append(lines, fmt.Sprintf("- **%s** (%s): %s (!%d)",
+				entry.Type, sections.Level(entry), entry.Summary, entry.MRIID))
 		}
 
 		lines = append(lines, "")
