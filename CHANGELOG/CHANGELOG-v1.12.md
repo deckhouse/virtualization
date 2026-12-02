@@ -1,5 +1,15 @@
 # Changelog v1.12
 
+## v1.12.6
+
+### core
+
+- **chore** (default): Fixed vulnerabilities:
+- CVE-2026-97054
+- CVE-2026-119299
+- CVE-2026-128085
+- GHSA-jp3c-6v3g-mpxv
+
 ## v1.12.5
 
 ### core
