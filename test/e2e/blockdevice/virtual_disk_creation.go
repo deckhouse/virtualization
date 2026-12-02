@@ -518,6 +518,17 @@ func expectedDiskPhaseBeforeVM(ctx context.Context, f *framework.Framework, vd *
 	GinkgoHelper()
 
 	if storageClassIsWaitForFirstConsumer(ctx, f, ptr.Deref(vd.Spec.PersistentVolumeClaim.StorageClass, "")) {
+		// The controller pins a disk restored from a snapshot to the node of the source disk, so the disk does not wait for a consumer and can be Ready before the VM.
+		if ds := vd.Spec.DataSource; ds != nil && ds.ObjectRef != nil && ds.ObjectRef.Kind == v1alpha2.VirtualDiskObjectRefKindVirtualDiskSnapshot {
+			return func(d *v1alpha2.VirtualDisk) (bool, error) {
+				if ok, err := vdobs.BeWaitForFirstConsumer()(d); ok || err != nil {
+					return ok, err
+				}
+
+				return vdobs.BeReady()(d)
+			}
+		}
+
 		return vdobs.BeWaitForFirstConsumer()
 	}
 

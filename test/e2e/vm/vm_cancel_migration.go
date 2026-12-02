@@ -56,7 +56,16 @@ var _ = DescribeTable("VirtualMachineCancelMigration", Label(label.SIGCompute), 
 	// kept as they were (1 worker scores the same, halving the share is 40% worse).
 	// The higher the page-dirtying rate, the longer the migration keeps re-copying
 	// and stays cancellable.
-	const stressngCmd = "nohup stress-ng -q --vm 2 --vm-bytes 90% --vm-keep --vm-populate --vm-method all --timeout 3m </dev/null >/dev/null 2>errlog &"
+	//
+	// The load must outlive the waits that precede the cancel: an idle guest
+	// completes the migration first. Budget: MaxTimeout for a migration slot,
+	// MaxTimeout for the migration start, LongTimeout for the abort after the
+	// VMOP is deleted. The cleanup stops stress-ng.
+	stressngTimeout := 2*framework.MaxTimeout + framework.LongTimeout
+	stressngCmd := fmt.Sprintf(
+		"nohup stress-ng -q --vm 2 --vm-bytes 90%% --vm-keep --vm-populate --vm-method all --timeout %ds </dev/null >/dev/null 2>errlog &",
+		int(stressngTimeout.Seconds()),
+	)
 
 	ctx := context.Background()
 
@@ -161,6 +170,13 @@ var _ = DescribeTable("VirtualMachineCancelMigration", Label(label.SIGCompute), 
 
 	_, err = f.SSHCommand(vm.Name, vm.Namespace, stressngCmd, sshOpts...)
 	Expect(err).NotTo(HaveOccurred())
+
+	DeferCleanup(func() {
+		// BusyBox in the custom image has no pkill.
+		if _, stopErr := f.SSHCommand(vm.Name, vm.Namespace, "kill $(pidof stress-ng)", sshOpts...); stopErr != nil {
+			GinkgoWriter.Printf("failed to stop stress-ng on %s/%s: %v\n", vm.Namespace, vm.Name, stopErr)
+		}
+	})
 
 	By("Wait for stress-ng to increase memory pressure")
 	// EXCEPTION: this holds a guest-side quiescence window (the stress-ng error
@@ -328,6 +344,11 @@ func untilAbortStatusExists(ctx context.Context, timeout time.Duration, vm *v1al
 			}
 
 			return StopTrying(fmt.Sprintf("migration failed instead of aborting for KVVMI %s/%s: %s", vm.Namespace, vm.Name, migrationState.FailureReason))
+		}
+
+		// A migration that finished before the cancel reached it will never report an abort.
+		if migrationState.Completed && !migrationState.Failed && !migrationState.AbortRequested {
+			return StopTrying(fmt.Sprintf("migration completed before the cancel reached it for KVVMI %s/%s", vm.Namespace, vm.Name))
 		}
 
 		if !migrationState.AbortRequested {
