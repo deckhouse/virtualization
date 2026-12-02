@@ -216,7 +216,7 @@ func (o *draOptions) Run(cmd *cobra.Command, _ []string) error {
 		usbGateway = usbGatewayController
 	}
 
-	usbCDIManager, err := cdi.NewManager(o.CDIRoot, "usb", o.DriverName, o.NodeName, "DRA_USB")
+	usbCDIManager, err := cdi.NewManager(o.CDIRoot, "usb", o.DriverName, o.NodeName, "DRA_USB", cdi.USBDeviceNamePrefix)
 	if err != nil {
 		return fmt.Errorf("failed to create CDI manager: %w", err)
 	}

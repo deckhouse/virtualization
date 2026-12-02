@@ -19,70 +19,67 @@ package cdi
 import (
 	"os"
 	"path/filepath"
-	"strings"
-	"testing"
 
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	drapbv1 "k8s.io/kubelet/pkg/apis/dra/v1beta1"
 )
 
 const testClaimUID = "3f2b1c00-0000-0000-0000-000000000001"
 
-func newTestManager(t *testing.T) Manager {
-	t.Helper()
-
-	m, err := NewManager(t.TempDir(), "usb", "dra.virtualization.deckhouse.io", "node-1", "DRA_USB")
-	if err != nil {
-		t.Fatalf("new manager: %v", err)
-	}
-
-	return m
-}
-
 func claimSpecDevices(deviceName string) PreparedDevices {
 	return PreparedDevices{{Device: drapbv1.Device{DeviceName: deviceName}}}
 }
 
-func TestCreateClaimSpecFileRejectsDeviceNameWithoutPrefix(t *testing.T) {
-	m := newTestManager(t)
-
-	// "usb" is three bytes: shorter than the prefix, which used to be stripped by index.
-	for _, deviceName := range []string{"", "u", "us", "usb", "usbx", "device-1"} {
-		err := m.CreateClaimSpecFile(testClaimUID, claimSpecDevices(deviceName))
-		if err == nil {
-			t.Errorf("device name %q: expected an error", deviceName)
-			continue
-		}
-
-		if !strings.Contains(err.Error(), USBDeviceNamePrefix) {
-			t.Errorf("device name %q: error does not mention the expected prefix: %v", deviceName, err)
-		}
-	}
-}
-
-func TestCreateClaimSpecFileStripsPrefixFromEnv(t *testing.T) {
-	specDir := t.TempDir()
-
-	m, err := NewManager(specDir, "usb", "dra.virtualization.deckhouse.io", "node-1", "DRA_USB")
-	if err != nil {
-		t.Fatalf("new manager: %v", err)
+var _ = Describe("CreateClaimSpecFile", func() {
+	type driver struct {
+		class, envPrefix, namePrefix string
 	}
 
-	if err := m.CreateClaimSpecFile(testClaimUID, claimSpecDevices("usb-c0ffee")); err != nil {
-		t.Fatalf("create claim spec file: %v", err)
+	usb := driver{class: "usb", envPrefix: "DRA_USB", namePrefix: USBDeviceNamePrefix}
+	pci := driver{class: "pci", envPrefix: "DRA_PCI", namePrefix: PCIDeviceNamePrefix}
+
+	var specDir string
+
+	newManager := func(d driver) Manager {
+		m, err := NewManager(specDir, d.class, "dra.virtualization.deckhouse.io", "node-1", d.envPrefix, d.namePrefix)
+		Expect(err).NotTo(HaveOccurred())
+
+		return m
 	}
 
-	specs, err := filepath.Glob(filepath.Join(specDir, "*"))
-	if err != nil || len(specs) != 1 {
-		t.Fatalf("expected exactly one spec file, got %v (err %v)", specs, err)
-	}
+	BeforeEach(func() {
+		specDir = GinkgoT().TempDir()
+	})
 
-	content, err := os.ReadFile(specs[0])
-	if err != nil {
-		t.Fatalf("read spec file: %v", err)
-	}
+	DescribeTable("puts the device name without the driver prefix into the env of the claim",
+		func(d driver, deviceName, wantEnv string) {
+			Expect(newManager(d).CreateClaimSpecFile(testClaimUID, claimSpecDevices(deviceName))).To(Succeed())
 
-	want := "DRA_USB_c0ffee_RESOURCE_CLAIM=" + testClaimUID
-	if !strings.Contains(string(content), want) {
-		t.Errorf("spec file does not contain %q:\n%s", want, content)
-	}
-}
+			specs, err := filepath.Glob(filepath.Join(specDir, "*"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(specs).To(HaveLen(1))
+
+			content, err := os.ReadFile(specs[0])
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(content)).To(ContainSubstring(wantEnv + "=" + testClaimUID))
+		},
+		Entry("USB device", usb, "usb-c0ffee", "DRA_USB_c0ffee_RESOURCE_CLAIM"),
+		Entry("PCI device", pci, "pci-c0ffee", "DRA_PCI_c0ffee_RESOURCE_CLAIM"),
+	)
+
+	DescribeTable("rejects a device name without the prefix of the driver",
+		func(d driver, deviceName string) {
+			err := newManager(d).CreateClaimSpecFile(testClaimUID, claimSpecDevices(deviceName))
+			Expect(err).To(MatchError(ContainSubstring(d.namePrefix)))
+		},
+		Entry("empty name", usb, ""),
+		Entry("name shorter than the prefix", usb, "us"),
+		Entry("name equal to the prefix without the dash", usb, "usb"),
+		Entry("name with a similar prefix", usb, "usbx"),
+		Entry("name without a prefix", usb, "device-1"),
+		Entry("PCI device name on the USB driver", usb, "pci-c0ffee"),
+		Entry("USB device name on the PCI driver", pci, "usb-c0ffee"),
+		Entry("name without a prefix on the PCI driver", pci, "device-1"),
+	)
+})

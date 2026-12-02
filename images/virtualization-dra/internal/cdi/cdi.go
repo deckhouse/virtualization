@@ -33,9 +33,12 @@ const (
 	cdiCommonDeviceName = "common"
 )
 
-// USBDeviceNamePrefix is the prefix every USB device name carries; it is stripped
+// The device names of a driver carry the prefix of the driver; it is stripped
 // before the name goes into an environment variable name.
-const USBDeviceNamePrefix = "usb-"
+const (
+	USBDeviceNamePrefix = "usb-"
+	PCIDeviceNamePrefix = "pci-"
+)
 
 // Manager writes and removes CDI spec files so the container runtime can inject device nodes and env into pods.
 // DRA returns CDI device names to the kubelet; runtime resolves them using these specs.
@@ -47,15 +50,18 @@ type Manager interface {
 }
 
 type manager struct {
-	cache        *cdiapi.Cache
-	cdiClass     string
-	cdiKind      string
-	driverName   string
-	nodeName     string
-	cdiEnvPrefix string
+	cache            *cdiapi.Cache
+	cdiClass         string
+	cdiKind          string
+	driverName       string
+	nodeName         string
+	cdiEnvPrefix     string
+	deviceNamePrefix string
 }
 
-func NewManager(cdiSpecDir, cdiClass, driverName, nodeName, cdiEnvPrefix string) (Manager, error) {
+// NewManager takes deviceNamePrefix, the prefix of the device names of the driver,
+// e.g. USBDeviceNamePrefix.
+func NewManager(cdiSpecDir, cdiClass, driverName, nodeName, cdiEnvPrefix, deviceNamePrefix string) (Manager, error) {
 	if cdiSpecDir == "" {
 		cdiSpecDir = SpecDir
 	}
@@ -66,12 +72,13 @@ func NewManager(cdiSpecDir, cdiClass, driverName, nodeName, cdiEnvPrefix string)
 	}
 
 	return &manager{
-		cache:        cache,
-		cdiClass:     cdiClass,
-		cdiKind:      fmt.Sprintf("%s/%s", cdiVendor, cdiClass),
-		driverName:   driverName,
-		nodeName:     nodeName,
-		cdiEnvPrefix: cdiEnvPrefix,
+		cache:            cache,
+		cdiClass:         cdiClass,
+		cdiKind:          fmt.Sprintf("%s/%s", cdiVendor, cdiClass),
+		driverName:       driverName,
+		nodeName:         nodeName,
+		cdiEnvPrefix:     cdiEnvPrefix,
+		deviceNamePrefix: deviceNamePrefix,
 	}, nil
 }
 
@@ -115,9 +122,9 @@ func (cdi *manager) CreateClaimSpecFile(claimUID string, devices PreparedDevices
 	}
 
 	for _, device := range devices {
-		name, ok := strings.CutPrefix(device.DeviceName, USBDeviceNamePrefix)
+		name, ok := strings.CutPrefix(device.DeviceName, cdi.deviceNamePrefix)
 		if !ok {
-			return fmt.Errorf("device name %q does not start with %q", device.DeviceName, USBDeviceNamePrefix)
+			return fmt.Errorf("device name %q does not start with %q", device.DeviceName, cdi.deviceNamePrefix)
 		}
 
 		claimEdits := cdiapi.ContainerEdits{
