@@ -1,3 +1,22 @@
+- version: v1.12.6
+  date: "2026-12-02"
+  highlights:
+    - en: Fixed vulnerabilities in the module.
+      ru: "Устранены уязвимости в модуле."
+  security:
+    module:
+      - en: |-
+          Fixed vulnerabilities:
+            - CVE-2026-97054
+            - CVE-2026-119299
+            - CVE-2026-128085
+            - GHSA-jp3c-6v3g-mpxv
+        ru: |-
+          Исправлены уязвимости:
+            - CVE-2026-97054
+            - CVE-2026-119299
+            - CVE-2026-128085
+            - GHSA-jp3c-6v3g-mpxv
 - version: v1.12.5
   date: "2026-11-16"
   highlights:
