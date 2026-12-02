@@ -52,7 +52,7 @@ func SetupController(
 
 	handlers := []Handler{
 		handler.NewFirmwareHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.FirmwareUpdatePrefix), firmwareImage, namespace, virtControllerName, disableFirmwareUpdate),
-		handler.NewNodePlacementHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.NodePlacementUpdatePrefix)),
+		handler.NewNodePlacementHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.NodePlacementUpdatePrefix), handler.NewVirtControllerReadiness(client, firmwareImage, namespace, virtControllerName)),
 	}
 	isMemoryHotplug := featuregates.Default().Enabled(featuregates.HotplugMemoryWithLiveMigration)
 

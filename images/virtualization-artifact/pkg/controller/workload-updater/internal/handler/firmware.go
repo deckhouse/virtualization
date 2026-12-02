@@ -18,12 +18,11 @@ package handler
 
 import (
 	"context"
-	"slices"
-	"strings"
 	"time"
 
-	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -34,7 +33,12 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmcondition"
 )
 
-const firmwareHandler = "FirmwareHandler"
+const (
+	firmwareHandler = "FirmwareHandler"
+
+	// virtControllerRequeueInterval is an interval for checking virt-controller readiness.
+	virtControllerRequeueInterval = 60 * time.Second
+)
 
 type firmwareMigration interface {
 	OnceMigrate(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error)
@@ -44,9 +48,8 @@ func NewFirmwareHandler(client client.Client, migration firmwareMigration, firmw
 	return &FirmwareHandler{
 		client:                client,
 		oneShotMigration:      migration,
+		virtController:        NewVirtControllerReadiness(client, firmwareImage, namespace, virtControllerName),
 		firmwareImage:         firmwareImage,
-		namespace:             namespace,
-		virtControllerName:    virtControllerName,
 		disableFirmwareUpdate: disableFirmwareUpdate,
 	}
 }
@@ -54,9 +57,8 @@ func NewFirmwareHandler(client client.Client, migration firmwareMigration, firmw
 type FirmwareHandler struct {
 	client                client.Client
 	oneShotMigration      firmwareMigration
+	virtController        virtControllerReadiness
 	firmwareImage         string
-	namespace             string
-	virtControllerName    string
 	disableFirmwareUpdate bool
 }
 
@@ -77,11 +79,18 @@ func (h *FirmwareHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachin
 		return reconcile.Result{}, nil
 	}
 
-	if ready, err := h.isVirtControllerUpToDate(ctx); err != nil {
+	if ready, err := h.virtController.IsUpToDate(ctx); err != nil {
 		return reconcile.Result{}, err
 	} else if !ready {
-		log.Info("Wait for virt-controller to be ready")
-		return reconcile.Result{RequeueAfter: 60 * time.Second}, nil
+		log.Debug("Wait for virt-controller to be ready")
+		return reconcile.Result{RequeueAfter: virtControllerRequeueInterval}, nil
+	}
+
+	if blocked, err := h.isFirmwareUpdateMigrationBlocked(ctx, vm); err != nil {
+		return reconcile.Result{}, err
+	} else if blocked {
+		log.Debug("Wait for a node to migrate the virtual machine to")
+		return reconcile.Result{RequeueAfter: virtControllerRequeueInterval}, nil
 	}
 
 	migrate, err := h.oneShotMigration.OnceMigrate(ctx, vm, annotations.AnnVMOPWorkloadUpdateImage, h.firmwareImage)
@@ -104,40 +113,21 @@ func (h *FirmwareHandler) needUpdate(vm *v1alpha2.VirtualMachine) bool {
 	return false
 }
 
-func (h *FirmwareHandler) isVirtControllerUpToDate(ctx context.Context) (ready bool, err error) {
-	deploy := &appsv1.Deployment{}
-	if err = h.client.Get(ctx, client.ObjectKey{
-		Name:      h.virtControllerName,
-		Namespace: h.namespace,
-	}, deploy); err != nil {
-		return false, err
+// isFirmwareUpdateMigrationBlocked reports whether KVVMI explicitly states that there is no node to migrate to.
+// It returns false when the state is unknown (no KVVMI, no condition, the condition is not False),
+// so the migration is attempted in that case.
+// A KVVMI that already carries the firmware image annotation is never blocked: its update was handled.
+func (h *FirmwareHandler) isFirmwareUpdateMigrationBlocked(ctx context.Context, vm *v1alpha2.VirtualMachine) (bool, error) {
+	kvvmi := &virtv1.VirtualMachineInstance{}
+	if err := h.client.Get(ctx, client.ObjectKeyFromObject(vm), kvvmi); err != nil {
+		return false, client.IgnoreNotFound(err)
 	}
 
-	if deploy.Status.ReadyReplicas != deploy.Status.Replicas {
+	if kvvmi.GetAnnotations()[annotations.AnnVMOPWorkloadUpdateImage] == h.firmwareImage {
 		return false, nil
 	}
 
-	return getVirtLauncherImage(deploy) == h.firmwareImage, nil
-}
+	cond, exists := conditions.GetKVVMICondition(virtv1.VirtualMachineInstanceMigrationTargetAvailable, kvvmi.Status.Conditions)
 
-func getVirtLauncherImage(deploy *appsv1.Deployment) string {
-	for _, container := range deploy.Spec.Template.Spec.Containers {
-		if container.Name != "virt-controller" {
-			continue
-		}
-
-		allArgs := slices.Concat(container.Command, container.Args)
-
-		for i, arg := range allArgs {
-			if strings.HasPrefix(arg, "--launcher-image=") {
-				return strings.TrimPrefix(arg, "--launcher-image=")
-			} else if arg == "--launcher-image" {
-				if i+1 < len(allArgs) {
-					return allArgs[i+1]
-				}
-			}
-		}
-	}
-
-	return ""
+	return exists && cond.Status == corev1.ConditionFalse, nil
 }

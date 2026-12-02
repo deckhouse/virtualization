@@ -19,6 +19,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,6 +39,14 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
 
+func newVirtControllerMock(ready bool, err error) *virtControllerReadinessMock {
+	return &virtControllerReadinessMock{
+		IsUpToDateFunc: func(_ context.Context) (bool, error) {
+			return ready, err
+		},
+	}
+}
+
 var _ = Describe("TestNodePlacementHandler", func() {
 	const (
 		name      = "vm-nodeplacement"
@@ -49,6 +58,8 @@ var _ = Describe("TestNodePlacementHandler", func() {
 		ctx                = testutil.ContextBackgroundWithNoOpLogger()
 		fakeClient         client.Client
 	)
+
+	readyVirtController := newVirtControllerMock(true, nil)
 
 	AfterEach(func() {
 		fakeClient = nil
@@ -88,7 +99,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 				},
 			}
 
-			h := NewNodePlacementHandler(fakeClient, mockMigration)
+			h := NewNodePlacementHandler(fakeClient, mockMigration, readyVirtController)
 			_, err := h.Handle(ctx, vm)
 
 			if needMigrate {
@@ -107,7 +118,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 			OnceMigrateFunc: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
 				return false, nil
 			},
-		})
+		}, readyVirtController)
 
 		_, err := h.Handle(ctx, nil)
 		Expect(err).NotTo(HaveOccurred())
@@ -122,7 +133,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 			OnceMigrateFunc: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
 				return false, nil
 			},
-		})
+		}, readyVirtController)
 
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
@@ -146,7 +157,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 			OnceMigrateFunc: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
 				return false, nil
 			},
-		})
+		}, readyVirtController)
 
 		_, err = h.Handle(ctx, vm)
 		Expect(err).To(MatchError(getErr))
@@ -170,7 +181,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 			OnceMigrateFunc: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
 				return false, nil
 			},
-		})
+		}, readyVirtController)
 
 		_, err = h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
@@ -189,7 +200,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 				},
 			}
 
-			h := NewNodePlacementHandler(fakeClient, mockMigration)
+			h := NewNodePlacementHandler(fakeClient, mockMigration, readyVirtController)
 			_, err := h.Handle(ctx, vm)
 
 			Expect(err).NotTo(HaveOccurred())
@@ -237,7 +248,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 			},
 		}
 
-		h := NewNodePlacementHandler(fakeClient, mockMigration)
+		h := NewNodePlacementHandler(fakeClient, mockMigration, readyVirtController)
 		result, err := h.Handle(ctx, vm)
 
 		Expect(err).NotTo(HaveOccurred())
@@ -272,7 +283,7 @@ var _ = Describe("TestNodePlacementHandler", func() {
 				},
 			}
 
-			h := NewNodePlacementHandler(fakeClient, mockMigration)
+			h := NewNodePlacementHandler(fakeClient, mockMigration, readyVirtController)
 			_, err := h.Handle(ctx, vm)
 
 			Expect(err).NotTo(HaveOccurred())
@@ -288,8 +299,48 @@ var _ = Describe("TestNodePlacementHandler", func() {
 		Entry("LiveMigratable is Unknown", corev1.ConditionUnknown),
 	)
 
+	It("should wait and not migrate while virt-controller is not up to date", func() {
+		vm, kvvmi := newVMAndKVVMI(true)
+		fakeClient = setupEnvironment(vm, kvvmi)
+
+		migrationCalled := false
+		h := NewNodePlacementHandler(fakeClient, &OneShotMigrationMock{
+			OnceMigrateFunc: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
+				migrationCalled = true
+				return false, nil
+			},
+		}, newVirtControllerMock(false, nil))
+
+		result, err := h.Handle(ctx, vm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(60 * time.Second))
+		Expect(migrationCalled).To(BeFalse())
+	})
+
+	It("should not check virt-controller while the placement is matched", func() {
+		vm, kvvmi := newVMAndKVVMI(false)
+		fakeClient = setupEnvironment(vm, kvvmi)
+
+		h := NewNodePlacementHandler(fakeClient, &OneShotMigrationMock{}, newVirtControllerMock(false, errors.New("must not be called")))
+
+		result, err := h.Handle(ctx, vm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.IsZero()).To(BeTrue())
+	})
+
+	It("should return the error of the virt-controller check", func() {
+		vm, kvvmi := newVMAndKVVMI(true)
+		fakeClient = setupEnvironment(vm, kvvmi)
+
+		checkErr := errors.New("get deployment failed")
+		h := NewNodePlacementHandler(fakeClient, &OneShotMigrationMock{}, newVirtControllerMock(false, checkErr))
+
+		_, err := h.Handle(ctx, vm)
+		Expect(err).To(MatchError(checkErr))
+	})
+
 	It("should return node placement handler name", func() {
-		h := NewNodePlacementHandler(nil, nil)
+		h := NewNodePlacementHandler(nil, nil, nil)
 		Expect(h.Name()).To(Equal(nodePlacementHandler))
 	})
 

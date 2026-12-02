@@ -176,3 +176,69 @@ func (mock *HotplugMigrationMock) MigrateCalls() []struct {
 	mock.lockMigrate.RUnlock()
 	return calls
 }
+
+// Ensure, that virtControllerReadinessMock does implement virtControllerReadiness.
+// If this is not the case, regenerate this file with moq.
+var _ virtControllerReadiness = &virtControllerReadinessMock{}
+
+// virtControllerReadinessMock is a mock implementation of virtControllerReadiness.
+//
+//	func TestSomethingThatUsesvirtControllerReadiness(t *testing.T) {
+//
+//		// make and configure a mocked virtControllerReadiness
+//		mockedvirtControllerReadiness := &virtControllerReadinessMock{
+//			IsUpToDateFunc: func(ctx context.Context) (bool, error) {
+//				panic("mock out the IsUpToDate method")
+//			},
+//		}
+//
+//		// use mockedvirtControllerReadiness in code that requires virtControllerReadiness
+//		// and then make assertions.
+//
+//	}
+type virtControllerReadinessMock struct {
+	// IsUpToDateFunc mocks the IsUpToDate method.
+	IsUpToDateFunc func(ctx context.Context) (bool, error)
+
+	// calls tracks calls to the methods.
+	calls struct {
+		// IsUpToDate holds details about calls to the IsUpToDate method.
+		IsUpToDate []struct {
+			// Ctx is the ctx argument value.
+			Ctx context.Context
+		}
+	}
+	lockIsUpToDate sync.RWMutex
+}
+
+// IsUpToDate calls IsUpToDateFunc.
+func (mock *virtControllerReadinessMock) IsUpToDate(ctx context.Context) (bool, error) {
+	if mock.IsUpToDateFunc == nil {
+		panic("virtControllerReadinessMock.IsUpToDateFunc: method is nil but virtControllerReadiness.IsUpToDate was just called")
+	}
+	callInfo := struct {
+		Ctx context.Context
+	}{
+		Ctx: ctx,
+	}
+	mock.lockIsUpToDate.Lock()
+	mock.calls.IsUpToDate = append(mock.calls.IsUpToDate, callInfo)
+	mock.lockIsUpToDate.Unlock()
+	return mock.IsUpToDateFunc(ctx)
+}
+
+// IsUpToDateCalls gets all the calls that were made to IsUpToDate.
+// Check the length with:
+//
+//	len(mockedvirtControllerReadiness.IsUpToDateCalls())
+func (mock *virtControllerReadinessMock) IsUpToDateCalls() []struct {
+	Ctx context.Context
+} {
+	var calls []struct {
+		Ctx context.Context
+	}
+	mock.lockIsUpToDate.RLock()
+	calls = mock.calls.IsUpToDate
+	mock.lockIsUpToDate.RUnlock()
+	return calls
+}
