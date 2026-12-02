@@ -133,6 +133,11 @@ var _ = Describe("ReceiverReconciler", func() {
 		r = &ReceiverReconciler{client: cl, apiReader: cl, namespace: "d8-virtualization"}
 	}
 
+	It("names the finalizer of the source outside the domain only Deckhouse service accounts may remove", func() {
+		// The deny-deckhouse-finalizers policy of Deckhouse rejects a peer user removing such a finalizer.
+		Expect(FinalizerSourceCleanup).NotTo(ContainSubstring("deckhouse.io"))
+	})
+
 	It("publishes the address of this cluster and hands the pin of the source to the receiving migration", func() {
 		rcvr := newReceiver()
 		rcvr.Spec.SourceSynchronization.SyncPin = "sha256:A"
