@@ -1,5 +1,38 @@
 # Changelog v1.13
 
+## v1.13.1
+
+### core
+
+- **chore** (default): Fixed vulnerabilities:
+- CVE-2026-97054
+- CVE-2026-119299
+- CVE-2026-128085
+- GHSA-jp3c-6v3g-mpxv (!850)
+- **fix** (default): Windows virtual machines moved from another site live migrate and move further without a restart. (!877)
+- **fix** (default): Fixed a hang on the start of a virtual machine that was moved to another site and back. (!877)
+- **fix** (default): Deleting the source virtual machine and its project after an interrupted move to another site no longer hangs. (!877)
+- **fix** (default): Fixed the start of virtual machines with PCI passthrough. (!903)
+
+### devices
+
+- **fix** (default): Fixed the start of virtual machines with PCI passthrough. (!896)
+
+### vm
+
+- **fix** (default): Virtual machines that were running on AMD nodes before the upgrade to 1.13 can be live migrated without a restart. Previously, no other node could accept such virtual machines, and the migration failed. (!841)
+- **fix** (default): The `Completed` condition of the VirtualMachineOperation resource reports why moving a virtual machine to another site was rejected. A rejected move no longer repeats automatically. (!871)
+- **fix** (default): Fixed the restart after a guest OS crash for virtual machines moved from another site. (!872)
+- **fix** (default): Virtual machines with additional networks cannot be moved to another site. An attempt to move such a virtual machine fails right away, not after five minutes. (!873)
+- **fix** (default): The error on a change of a virtual machine during its move to another site names the VirtualMachineOperation resource to delete before the change. Deleting this resource cancels the move. (!874)
+- **fix** (default): When a virtual machine is moved to another site, the source virtual machine and its disks are deleted only after the virtual machine starts on the new site. (!875)
+- **fix** (default): After a module upgrade, running virtual machines update their firmware with one live migration. Previously, some virtual machines migrated twice or kept the old firmware. (!885)
+- **fix** (default): Fixed the migration of a virtual machine to a peer cluster staying in progress after the virtual machine had moved. (!905)
+
+### vmclass
+
+- **fix** (default): Virtual machines with a VirtualMachineClass of the `Discovery` type get the `arch-capabilities` CPU flags that were missing in 1.13.0. Without these flags, the guest OS turns on extra protections against processor vulnerabilities and runs slower. To avoid a less protected processor, such virtual machines run and migrate only on AMD nodes and on Intel nodes with the same flags. (!860)
+
 ## v1.13.0
 
 ### ci

@@ -1,0 +1,37 @@
+core:
+  fixes:
+    - summary: Fixed the start of virtual machines with PCI passthrough.
+      pull_request: "!903"
+    - summary: Windows virtual machines moved from another site live migrate and move further without a restart.
+      pull_request: "!877"
+    - summary: Fixed a hang on the start of a virtual machine that was moved to another site and back.
+      pull_request: "!877"
+    - summary: Deleting the source virtual machine and its project after an interrupted move to another site no longer hangs.
+      pull_request: "!877"
+devices:
+  fixes:
+    - summary: Fixed the start of virtual machines with PCI passthrough.
+      pull_request: "!896"
+vm:
+  fixes:
+    - summary: Fixed the migration of a virtual machine to a peer cluster staying in progress after the virtual machine had moved.
+      pull_request: "!905"
+    - summary: After a module upgrade, running virtual machines update their firmware with one live migration. Previously, some virtual machines migrated twice or kept the old firmware.
+      pull_request: "!885"
+    - summary: When a virtual machine is moved to another site, the source virtual machine and its disks are deleted only after the virtual machine starts on the new site.
+      pull_request: "!875"
+    - summary: The error on a change of a virtual machine during its move to another site names the VirtualMachineOperation resource to delete before the change. Deleting this resource cancels the move.
+      pull_request: "!874"
+    - summary: Virtual machines with additional networks cannot be moved to another site. An attempt to move such a virtual machine fails right away, not after five minutes.
+      pull_request: "!873"
+    - summary: Fixed the restart after a guest OS crash for virtual machines moved from another site.
+      pull_request: "!872"
+    - summary: The `Completed` condition of the VirtualMachineOperation resource reports why moving a virtual machine to another site was rejected. A rejected move no longer repeats automatically.
+      pull_request: "!871"
+    - summary: Virtual machines that were running on AMD nodes before the upgrade to 1.13 can be live migrated without a restart. Previously, no other node could accept such virtual machines, and the migration failed.
+      pull_request: "!841"
+vmclass:
+  fixes:
+    - summary: Virtual machines with a VirtualMachineClass of the `Discovery` type get the `arch-capabilities` CPU flags that were missing in 1.13.0. Without these flags, the guest OS turns on extra protections against processor vulnerabilities and runs slower. To avoid a less protected processor, such virtual machines run and migrate only on AMD nodes and on Intel nodes with the same flags.
+      pull_request: "!860"
+
