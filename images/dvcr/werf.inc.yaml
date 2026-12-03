@@ -54,11 +54,13 @@ import:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 shell:
   install:
   - pm install ssh-static -d /
   - |
-    export GOPROXY=$(cat /run/secrets/GOPROXY)
+    export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
     export GOOS=linux
     export GOARCH=amd64
     export CGO_ENABLED=0
@@ -99,7 +101,7 @@ shell:
   # The fork carries a vendor tree; keep its dependency resolution intact.
   - |
     if [ ! -f vendor/modules.txt ]; then
-      GOPROXY="$(cat /run/secrets/GOPROXY)" go mod download
+      GOPROXY="$(cat /run/secrets/GOPROXY)" GOSUMDB="$(cat /run/secrets/GOSUMDB)" go mod download
     fi
 {{- include "fox module auth cleanup" . | nindent 2 }}
   - chmod -R a+rwX /distribution /fuzz/gomod

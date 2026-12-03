@@ -4,6 +4,7 @@ config:
     allowEnvVariables:
     - /CI_.+/
     - GOPROXY
+    - GOSUMDB
     - MODULES_MODULE_TAG
     - SOURCE_REPO
     - DECKHOUSE_PRIVATE_REPO
@@ -28,6 +29,7 @@ config:
     - SOURCE_REPO
     - DECKHOUSE_PRIVATE_REPO
     - GOPROXY
+    - GOSUMDB
     - DISTRO_PACKAGES_PROXY
     - CI_JOB_TOKEN
     allowEnvVariables:

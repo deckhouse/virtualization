@@ -36,10 +36,12 @@ mount:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 {{- include "fox module auth secret" . }}
 shell:
   install:
-  - export GOPROXY=$(cat /run/secrets/GOPROXY)
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
 {{- include "fox module auth" . | nindent 2 }}
   - cd /app/images/hooks
   - go mod download

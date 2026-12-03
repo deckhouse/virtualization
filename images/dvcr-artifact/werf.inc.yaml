@@ -43,6 +43,8 @@ from: {{ index $.Images "builder/golang-1.26" }}
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 {{- include "fox module auth secret" . }}
 import:
 - image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
@@ -53,7 +55,7 @@ shell:
   install:
   - pm install ssh-static -d /
   {{- include "pm packages install" (list $goBuilderDependencies.pmPackages "/") | nindent 2 }}
-  - export GOPROXY=$(cat /run/secrets/GOPROXY)
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
 {{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/dvcr-artifact
   - go mod download
@@ -142,6 +144,6 @@ shell:
   - file --version
 {{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/dvcr-artifact
-  - GOPROXY="$(cat /run/secrets/GOPROXY)" go mod download
+  - GOPROXY="$(cat /run/secrets/GOPROXY)" GOSUMDB="$(cat /run/secrets/GOSUMDB)" go mod download
 {{- include "fox module auth cleanup" . | nindent 2 }}
   - chmod -R a+rwX /src /fuzz/gomod

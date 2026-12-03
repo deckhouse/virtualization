@@ -38,12 +38,14 @@ import:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 {{- include "fox module auth secret" . }}
 mount:
 {{- include "mount points for golang builds" . }}
 shell:
   install:
-  - export GOPROXY=$(cat /run/secrets/GOPROXY)
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
 {{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/virtualization-artifact
   - go mod download
@@ -104,6 +106,6 @@ shell:
   install:
 {{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/virtualization-artifact
-  - GOPROXY="$(cat /run/secrets/GOPROXY)" go mod download
+  - GOPROXY="$(cat /run/secrets/GOPROXY)" GOSUMDB="$(cat /run/secrets/GOSUMDB)" go mod download
 {{- include "fox module auth cleanup" . | nindent 2 }}
   - chmod -R a+rwX /src /fuzz/gomod

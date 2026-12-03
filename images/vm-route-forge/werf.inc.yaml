@@ -28,12 +28,14 @@ import:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 {{- include "fox module auth secret" . }}
 mount:
 {{- include "mount points for golang builds" . }}
 shell:
   install:
-  - export GOPROXY=$(cat /run/secrets/GOPROXY)
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
 {{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/vm-route-forge
   - go mod download

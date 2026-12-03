@@ -13,6 +13,8 @@ final: false
 secrets:
 - id: GOPROXY
   value: {{ $ctx.GOPROXY }}
+- id: GOSUMDB
+  value: {{ $ctx.GOSUMDB }}
 {{- include "fox module auth secret" $ctx }}
 imageSpec:
   config:

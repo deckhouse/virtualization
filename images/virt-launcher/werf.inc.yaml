@@ -279,13 +279,15 @@ git:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 {{- include "fox module auth secret" . }}
 shell:
   install:
   - pm install ssh-static -d /
   {{- include "pm packages install" (list $gobuilderDependencies.pmPackages "/") | nindent 2 }}
   - mkdir -p /binaries
-  - export GOPROXY=$(cat /run/secrets/GOPROXY)
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
   - export CGO_ENABLED=1
   - |
     echo "Build node-labeller binaries"

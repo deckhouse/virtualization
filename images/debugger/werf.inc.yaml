@@ -15,6 +15,8 @@ from: {{ index $.Images "builder/golang-1.26" }}
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 shell:
   install:
   - pm install git
@@ -22,7 +24,7 @@ shell:
     export CGO_ENABLED=0
     export GOOS=linux
     export GOARCH=amd64 
-    export GOPROXY=$(cat /run/secrets/GOPROXY)
+    export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
 
     mkdir -p /out
     git clone --depth=1 --branch v1.25.1 https://github.com/go-delve/delve.git /src

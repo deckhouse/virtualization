@@ -34,6 +34,7 @@ shell:
 # Go module proxy for the images defined in this file; images/*/werf.inc.yaml get
 # their own copy from .werf/images.yaml.
 {{- $_ := set . "GOPROXY" (env "GOPROXY" "https://proxy.golang.org,direct") }}
+{{- $_ := set . "GOSUMDB" (env "GOSUMDB" "sum.golang.org") }}
 
 # Define packages proxy settings
 {{- $_ := set . "DistroPackagesProxy" (env "DISTRO_PACKAGES_PROXY" "") }}
@@ -128,9 +129,11 @@ mount:
 secrets:
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 shell:
   install:
-    - export GOPROXY=$(cat /run/secrets/GOPROXY)
+    - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
     - export GOWORK=off CGO_ENABLED=0
     - cd /src/tools/releasenotes
     - go build -ldflags="-s -w" -o /usr/bin/release-notes .

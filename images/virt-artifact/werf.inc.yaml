@@ -52,6 +52,8 @@ secrets:
   value: {{ $.SOURCE_REPO }}
 - id: GOPROXY
   value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
 import:
 - image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
   add: /src/kubevirt
@@ -62,7 +64,7 @@ shell:
   - pm install ssh-static -d /
   {{- include "pm packages install" (list $builderDependencies.pmPackages "/") | nindent 2 }}
   - |
-    export GOPROXY=$(cat /run/secrets/GOPROXY)
+    export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
     cd /kubevirt
 
     go mod download
@@ -231,7 +233,7 @@ shell:
   - cd /kubevirt
   # Regenerate the workspace vendor tree exactly as the production builder does.
   - |
-    export GOPROXY="$(cat /run/secrets/GOPROXY)"
+    export GOPROXY="$(cat /run/secrets/GOPROXY)" GOSUMDB="$(cat /run/secrets/GOSUMDB)"
     go mod download
     go work vendor
 {{- include "fox module auth cleanup" . | nindent 2 }}
