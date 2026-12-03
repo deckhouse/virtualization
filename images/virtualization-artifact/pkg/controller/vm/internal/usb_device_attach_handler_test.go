@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/reconciler"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/vm/internal/state"
 	"github.com/deckhouse/virtualization-controller/pkg/logger"
@@ -69,6 +70,8 @@ type mockVirtualMachines struct {
 	removeResourceClaimCalls []subv1alpha2.VirtualMachineRemoveResourceClaim
 	addResourceClaimErr      error
 	removeResourceClaimErr   error
+	// removeResourceClaimErrs overrides removeResourceClaimErr for the claim names it has.
+	removeResourceClaimErrs map[string]error
 }
 
 func (m *mockVirtualMachines) AddResourceClaim(_ context.Context, _ string, opts subv1alpha2.VirtualMachineAddResourceClaim) error {
@@ -78,6 +81,10 @@ func (m *mockVirtualMachines) AddResourceClaim(_ context.Context, _ string, opts
 
 func (m *mockVirtualMachines) RemoveResourceClaim(_ context.Context, _ string, opts subv1alpha2.VirtualMachineRemoveResourceClaim) error {
 	m.removeResourceClaimCalls = append(m.removeResourceClaimCalls, opts)
+	if err, ok := m.removeResourceClaimErrs[opts.Name]; ok {
+		return err
+	}
+
 	return m.removeResourceClaimErr
 }
 
@@ -168,7 +175,7 @@ var _ = Describe("USBDeviceAttachHandler", func() {
 	}
 
 	newResourceClaimTemplate := func() *resourcev1.ResourceClaimTemplate {
-		return &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: usbDeviceName + "-template", Namespace: vmNamespace}}
+		return &resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: deviceclaim.TemplateName(usbDeviceName), Namespace: vmNamespace}}
 	}
 
 	newKVVMI := func(hostDeviceStatuses ...virtv1.DeviceStatusInfo) *virtv1.VirtualMachineInstance {
@@ -226,7 +233,7 @@ var _ = Describe("USBDeviceAttachHandler", func() {
 			Expect(mockVM.addResourceClaimCalls).To(HaveLen(expected.addCalls))
 
 			if expected.addCalls > 0 {
-				Expect(mockVM.addResourceClaimCalls[0].Name).To(Equal(usbDeviceName))
+				Expect(mockVM.addResourceClaimCalls[0].Name).To(Equal(deviceclaim.ClaimName(usbDeviceName)))
 				Expect(mockVM.addResourceClaimCalls[0].RequestName).To(Equal(expected.requestName))
 			}
 		},
@@ -497,6 +504,32 @@ var _ = Describe("USBDeviceAttachHandler", func() {
 		})
 
 		hostDeviceStatus := virtv1.DeviceStatusInfo{
+			Name:    deviceclaim.ClaimName(usbDeviceName),
+			Phase:   virtv1.DeviceReady,
+			Address: "1:2",
+		}
+
+		_, _, _, err := runHandle(vm, newUSBDevice(true, usbDeviceName, false), newResourceClaimTemplate(), newKVVMI(hostDeviceStatus))
+		Expect(err).NotTo(HaveOccurred())
+
+		mockVM := mockVirtCl.vmClients[vmNamespace]
+		Expect(mockVM.addResourceClaimCalls).To(HaveLen(0))
+
+		status := expectSingleUSBStatus()
+		Expect(status.Attached).To(BeTrue())
+		Expect(status.Ready).To(BeTrue())
+	})
+
+	It("does not re-add a device attached under the name of the older releases", func() {
+		vm := newVM(v1alpha2.MachineRunning, v1alpha2.USBDeviceStatusRef{
+			Name:       usbDeviceName,
+			Attached:   true,
+			Ready:      true,
+			Address:    &v1alpha2.USBAddress{Bus: 1, Port: 2},
+			Hotplugged: true,
+		})
+
+		hostDeviceStatus := virtv1.DeviceStatusInfo{
 			Name:    usbDeviceName,
 			Phase:   virtv1.DeviceReady,
 			Address: "1:2",
@@ -605,6 +638,41 @@ var _ = Describe("USBDeviceAttachHandler", func() {
 		status := expectSingleUSBStatus()
 		Expect(status.Attached).To(BeFalse())
 		Expect(status.Ready).To(BeTrue())
+	})
+
+	It("attaches again a detached device that the KVVMI status still lists", func() {
+		vm := newVM(v1alpha2.MachineRunning, v1alpha2.USBDeviceStatusRef{Name: usbDeviceName, Ready: true})
+
+		hostDeviceStatus := virtv1.DeviceStatusInfo{Name: usbDeviceName, Phase: virtv1.DeviceDetachedFromPod}
+
+		_, _, _, err := runHandle(vm, newUSBDevice(true, usbDeviceName, false), newResourceClaimTemplate(), newKVVMI(hostDeviceStatus))
+		Expect(err).NotTo(HaveOccurred())
+
+		mockVM := mockVirtCl.vmClients[vmNamespace]
+		Expect(mockVM.addResourceClaimCalls).To(HaveLen(1))
+		Expect(mockVM.addResourceClaimCalls[0].Name).To(Equal(deviceclaim.ClaimName(usbDeviceName)))
+	})
+
+	It("does not claim again a device whose claim of the older releases is in the virtual machine", func() {
+		vm := newVM(v1alpha2.MachineRunning, v1alpha2.USBDeviceStatusRef{Name: usbDeviceName, Ready: true})
+
+		kvvm := &virtv1.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: vmName, Namespace: vmNamespace},
+			Spec: virtv1.VirtualMachineSpec{
+				Template: &virtv1.VirtualMachineInstanceTemplateSpec{
+					Spec: virtv1.VirtualMachineInstanceSpec{
+						ResourceClaims: []virtv1.ResourceClaim{{PodResourceClaim: corev1.PodResourceClaim{Name: usbDeviceName}}},
+					},
+				},
+			},
+		}
+
+		_, _, _, err := runHandle(vm, newUSBDevice(true, usbDeviceName, false), newResourceClaimTemplate(), kvvm, newKVVMI())
+		Expect(err).NotTo(HaveOccurred())
+
+		mockVM := mockVirtCl.vmClients[vmNamespace]
+		Expect(mockVM.addResourceClaimCalls).To(BeEmpty())
+		Expect(expectSingleUSBStatus().Attached).To(BeFalse())
 	})
 
 	It("clears USB status on VM deletion", func() {

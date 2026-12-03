@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/pcidevice/internal/state"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/service"
 	"github.com/deckhouse/virtualization-controller/pkg/logger"
@@ -44,13 +45,10 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/pcidevicecondition"
 )
 
-const (
-	nameLifecycleHandler            = "LifecycleHandler"
-	resourceClaimTemplateNameSuffix = "-template"
-)
+const nameLifecycleHandler = "LifecycleHandler"
 
 func ResourceClaimTemplateName(pciDeviceName string) string {
-	return pciDeviceName + resourceClaimTemplateNameSuffix
+	return deviceclaim.TemplateName(pciDeviceName)
 }
 
 func NewLifecycleHandler(client client.Client) *LifecycleHandler {
@@ -276,7 +274,7 @@ func buildResourceClaimTemplateSpec(pciDevice *v1alpha2.PCIDevice) resourcev1.Re
 		Spec: resourcev1.ResourceClaimSpec{
 			Devices: resourcev1.DeviceClaim{
 				Requests: []resourcev1.DeviceRequest{{
-					Name: "req-" + pciDevice.Name,
+					Name: deviceclaim.RequestName(pciDevice.Name),
 					Exactly: &resourcev1.ExactDeviceRequest{
 						Count:           1,
 						AllocationMode:  resourcev1.DeviceAllocationModeExactCount,

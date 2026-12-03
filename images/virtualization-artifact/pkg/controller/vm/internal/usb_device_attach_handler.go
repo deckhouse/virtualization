@@ -92,6 +92,7 @@ func (h *USBDeviceAttachHandler) Handle(ctx context.Context, s state.VirtualMach
 	}
 
 	var (
+		claimedByName          map[string]struct{}
 		kvvmiLoaded            bool
 		kvvmi                  *virtv1.VirtualMachineInstance
 		hostDeviceReadyByName  map[string]struct{}
@@ -196,6 +197,24 @@ func (h *USBDeviceAttachHandler) Handle(ctx context.Context, s state.VirtualMach
 
 				return reconcile.Result{RequeueAfter: 5 * time.Second}, nil
 			}
+		}
+
+		// A claim of the device under either name means the attach is already in progress:
+		// a second claim under the other name would request the same device again.
+		// Only the claims of the KVVM count: the KVVMI status keeps a detached device for a while.
+		if claimedByName == nil {
+			kvvm, err := s.KVVM(ctx)
+			if err != nil {
+				return reconcile.Result{}, fmt.Errorf("failed to get KVVM: %w", err)
+			}
+
+			claimedByName = h.claimedDeviceNames(kvvm)
+		}
+
+		if _, claimed := claimedByName[deviceName]; claimed {
+			nextStatusRefs = append(nextStatusRefs, h.buildDetachedStatus(existingStatus, deviceName, isReady))
+
+			continue
 		}
 
 		requestName := h.getResourceClaimRequestName(deviceName)

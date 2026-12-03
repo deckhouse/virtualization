@@ -95,6 +95,15 @@ func TestMapResourceClaimTemplateToUSBDeviceName(t *testing.T) {
 		t.Fatalf("expected name from template suffix, got %q (%v)", name, ok)
 	}
 
+	templateWithPrefix := &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "d8v-usb-c-template"},
+	}
+
+	name, ok = mapResourceClaimTemplateToUSBDeviceName(templateWithPrefix)
+	if !ok || name != "usb-c" {
+		t.Fatalf("expected name from the template with the d8v- prefix, got %q (%v)", name, ok)
+	}
+
 	templateWithoutOwnerAndSuffix := &resourcev1.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "something-else"},
 	}

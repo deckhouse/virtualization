@@ -131,4 +131,19 @@ var _ = Describe("PCIDevicesReady condition", func() {
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		Expect(cond.Message).To(Equal(`PCIDevice "pci-device-1" is not ready: Device is absent on the host.`))
 	})
+
+	It("counts a ready host device under either name", func() {
+		kvvmi := &virtv1.VirtualMachineInstance{Status: virtv1.VirtualMachineInstanceStatus{
+			DeviceStatus: &virtv1.DeviceStatus{HostDeviceStatuses: []virtv1.DeviceStatusInfo{
+				{Name: "pci-before-update", Phase: virtv1.DeviceReady},
+				{Name: "d8v-pci-after-update", Phase: virtv1.DeviceReady},
+				{Name: "d8v-pci-not-ready"},
+			}},
+		}}
+
+		Expect(attachedHostDevicesByName(kvvmi)).To(Equal(map[string]struct{}{
+			"pci-before-update": {},
+			"pci-after-update":  {},
+		}))
+	})
 })

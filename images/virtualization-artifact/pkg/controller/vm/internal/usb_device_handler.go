@@ -23,11 +23,13 @@ import (
 	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/vm/internal/state"
 	virtualizationv1alpha2 "github.com/deckhouse/virtualization/api/client/generated/clientset/versioned/typed/core/v1alpha2"
@@ -47,11 +49,11 @@ type usbDeviceHandlerBase struct {
 }
 
 func (h *usbDeviceHandlerBase) getResourceClaimTemplateName(usbDeviceName string) string {
-	return usbDeviceName + "-template"
+	return deviceclaim.TemplateName(usbDeviceName)
 }
 
 func (h *usbDeviceHandlerBase) getResourceClaimRequestName(usbDeviceName string) string {
-	return "req-" + usbDeviceName
+	return deviceclaim.RequestName(usbDeviceName)
 }
 
 func (h *usbDeviceHandlerBase) getResourceClaimTemplate(
@@ -99,9 +101,13 @@ func (h *usbDeviceHandlerBase) hostDeviceMapsByName(kvvmi *virtv1.VirtualMachine
 			continue
 		}
 
-		hostDeviceExistsByName[hostDeviceStatus.Name] = struct{}{}
+		// Keyed by the device name: a USB device attached before the d8v- prefix keeps
+		// the host device named after the device until it is detached.
+		deviceName := deviceclaim.DeviceName(hostDeviceStatus.Name)
+
+		hostDeviceExistsByName[deviceName] = struct{}{}
 		if hostDeviceStatus.Phase == virtv1.DeviceReady {
-			hostDeviceReadyByName[hostDeviceStatus.Name] = struct{}{}
+			hostDeviceReadyByName[deviceName] = struct{}{}
 		}
 	}
 
@@ -116,7 +122,7 @@ func (h *usbDeviceHandlerBase) attachUSBDevice(
 	requestName string,
 ) error {
 	opts := subv1alpha2.VirtualMachineAddResourceClaim{
-		Name:                      usbDeviceName,
+		Name:                      deviceclaim.ClaimName(usbDeviceName),
 		ResourceClaimTemplateName: templateName,
 		RequestName:               requestName,
 	}
@@ -124,16 +130,56 @@ func (h *usbDeviceHandlerBase) attachUSBDevice(
 	return h.virtClient.VirtualMachines(vm.Namespace).AddResourceClaim(ctx, vm.Name, opts)
 }
 
+// claimedDeviceNames returns the device names that have a claim in the virtual machine template, in either naming.
+func (h *usbDeviceHandlerBase) claimedDeviceNames(kvvm *virtv1.VirtualMachine) map[string]struct{} {
+	claimed := make(map[string]struct{})
+	if kvvm == nil || kvvm.Spec.Template == nil {
+		return claimed
+	}
+
+	for _, claim := range kvvm.Spec.Template.Spec.ResourceClaims {
+		claimed[deviceclaim.DeviceName(claim.Name)] = struct{}{}
+	}
+
+	return claimed
+}
+
+// detachUSBDevice removes the claims of the device in both namings: a device attached
+// before the d8v- prefix has the claim named after the device.
 func (h *usbDeviceHandlerBase) detachUSBDevice(
 	ctx context.Context,
 	vm *v1alpha2.VirtualMachine,
 	usbDeviceName string,
 ) error {
-	opts := subv1alpha2.VirtualMachineRemoveResourceClaim{
-		Name: usbDeviceName,
+	vms := h.virtClient.VirtualMachines(vm.Namespace)
+
+	var (
+		removed  bool
+		notFound error
+	)
+
+	for _, name := range []string{deviceclaim.ClaimName(usbDeviceName), usbDeviceName} {
+		err := vms.RemoveResourceClaim(ctx, vm.Name, subv1alpha2.VirtualMachineRemoveResourceClaim{Name: name})
+
+		switch {
+		case err == nil:
+			removed = true
+		case isResourceClaimNotFound(err):
+			notFound = err
+		default:
+			return err
+		}
 	}
 
-	return h.virtClient.VirtualMachines(vm.Namespace).RemoveResourceClaim(ctx, vm.Name, opts)
+	if removed {
+		return nil
+	}
+
+	return notFound
+}
+
+func isResourceClaimNotFound(err error) bool {
+	return apierrors.IsNotFound(err) || strings.Contains(err.Error(), "it does not exist")
 }
 
 func (h *usbDeviceHandlerBase) getUSBAddressFromKVVMI(deviceName string, kvvmi *virtv1.VirtualMachineInstance) *v1alpha2.USBAddress {
@@ -142,7 +188,7 @@ func (h *usbDeviceHandlerBase) getUSBAddressFromKVVMI(deviceName string, kvvmi *
 	}
 
 	for _, st := range kvvmi.Status.DeviceStatus.HostDeviceStatuses {
-		if st.Name != deviceName {
+		if deviceclaim.DeviceName(st.Name) != deviceName {
 			continue
 		}
 

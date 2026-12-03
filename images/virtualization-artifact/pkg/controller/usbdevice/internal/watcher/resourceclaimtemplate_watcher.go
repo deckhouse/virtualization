@@ -18,7 +18,6 @@ package watcher
 
 import (
 	"context"
-	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -31,10 +30,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
-
-const resourceClaimTemplateNameSuffix = "-template"
 
 func NewResourceClaimTemplateWatcher() *ResourceClaimTemplateWatcher {
 	return &ResourceClaimTemplateWatcher{}
@@ -82,11 +80,7 @@ func mapResourceClaimTemplateToUSBDeviceName(template *resourcev1.ResourceClaimT
 		}
 	}
 
-	if name, hasSuffix := strings.CutSuffix(template.Name, resourceClaimTemplateNameSuffix); hasSuffix && name != "" {
-		return name, true
-	}
-
-	return "", false
+	return deviceclaim.DeviceNameOfTemplate(template.Name)
 }
 
 func shouldProcessResourceClaimTemplateUpdate(oldObj, newObj *resourcev1.ResourceClaimTemplate) bool {

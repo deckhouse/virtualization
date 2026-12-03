@@ -420,7 +420,7 @@ var _ = Describe("LifecycleHandler", func() {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usbDevice, nodeUSBDevice).WithIndex(vmObj, vmField, vmExtractValue).WithIndex(vmNodeObj, vmNodeField, vmNodeExtractValue).WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
 				if _, ok := obj.(*resourcev1.ResourceClaimTemplate); ok {
-					return errors.New(`resourceclaimtemplates.resource.k8s.io "usb-device-cr-template" already exists`)
+					return errors.New(`resourceclaimtemplates.resource.k8s.io "d8v-usb-device-cr-template" already exists`)
 				}
 
 				return nil
@@ -577,5 +577,33 @@ var _ = Describe("LifecycleHandler", func() {
 		err = cl.Get(ctx, types.NamespacedName{Name: ResourceClaimTemplateName("usb-device-cr"), Namespace: "default"}, stored)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Labels).To(HaveKeyWithValue("keep", "me"))
+	})
+
+	It("should keep the template named before the d8v- prefix and add the template with the prefix", func() {
+		device := &v1alpha2.USBDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "usb-device-1", Namespace: "default", UID: "usb-uid-1"},
+			Status:     v1alpha2.USBDeviceStatus{Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-device-1", VendorID: "0000", ProductID: "0000"}},
+		}
+		// A running virtual machine that started before the update refers to this template.
+		legacy := buildResourceClaimTemplate(device, "usb-device-1-template", buildResourceClaimTemplateSpec(device))
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByUSBDevice()
+		vmNodeObj, vmNodeField, vmNodeExtractValue := indexer.IndexVMByNode()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, legacy).WithIndex(vmObj, vmField, vmExtractValue).WithIndex(vmNodeObj, vmNodeField, vmNodeExtractValue).Build()
+
+		res := reconciler.NewResource(
+			types.NamespacedName{Name: device.Name, Namespace: device.Namespace},
+			cl,
+			func() *v1alpha2.USBDevice { return &v1alpha2.USBDevice{} },
+			func(obj *v1alpha2.USBDevice) v1alpha2.USBDeviceStatus { return obj.Status },
+		)
+		Expect(res.Fetch(ctx)).To(Succeed())
+
+		_, err := NewLifecycleHandler(cl).Handle(ctx, state.New(cl, res))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(ResourceClaimTemplateName("usb-device-1")).To(Equal("d8v-usb-device-1-template"))
+		Expect(cl.Get(ctx, types.NamespacedName{Name: "d8v-usb-device-1-template", Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})).To(Succeed())
+		Expect(cl.Get(ctx, types.NamespacedName{Name: "usb-device-1-template", Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})).To(Succeed())
 	})
 })

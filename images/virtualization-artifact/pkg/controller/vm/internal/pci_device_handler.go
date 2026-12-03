@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/vm/internal/state"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
@@ -151,8 +152,10 @@ func attachedHostDevicesByName(kvvmi *virtv1.VirtualMachineInstance) map[string]
 			continue
 		}
 
+		// Keyed by the device name: a virtual machine that started before the d8v- prefix
+		// keeps the host device named after the device.
 		if hostDeviceStatus.Phase == virtv1.DeviceReady {
-			attachedByName[hostDeviceStatus.Name] = struct{}{}
+			attachedByName[deviceclaim.DeviceName(hostDeviceStatus.Name)] = struct{}{}
 		}
 	}
 

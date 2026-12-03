@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/common/usb"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/service"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/usbdevice/internal/state"
@@ -45,13 +46,10 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/usbdevicecondition"
 )
 
-const (
-	nameLifecycleHandler            = "LifecycleHandler"
-	resourceClaimTemplateNameSuffix = "-template"
-)
+const nameLifecycleHandler = "LifecycleHandler"
 
 func ResourceClaimTemplateName(usbDeviceName string) string {
-	return usbDeviceName + resourceClaimTemplateNameSuffix
+	return deviceclaim.TemplateName(usbDeviceName)
 }
 
 func NewLifecycleHandler(client client.Client) *LifecycleHandler {
@@ -320,7 +318,7 @@ func buildResourceClaimTemplateSpec(usbDevice *v1alpha2.USBDevice) resourcev1.Re
 		Spec: resourcev1.ResourceClaimSpec{
 			Devices: resourcev1.DeviceClaim{
 				Requests: []resourcev1.DeviceRequest{{
-					Name: "req-" + usbDevice.Name,
+					Name: deviceclaim.RequestName(usbDevice.Name),
 					Exactly: &resourcev1.ExactDeviceRequest{
 						Count:           1,
 						AllocationMode:  resourcev1.DeviceAllocationModeExactCount,

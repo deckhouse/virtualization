@@ -536,10 +536,11 @@ func (h *SyncKvvmHandler) syncKVVM(ctx context.Context, s state.VirtualMachineSt
 				return false, fmt.Errorf("apply network readiness sync: %w", err)
 			}
 		}
-		// The new instance is made from the template: drop the CPU features kept for the old one.
-		if kvbuilder.IsRestartRequested(kvvm) && kvbuilder.HasArchCapabilitiesCPUFeatures(kvvm) {
+		// The new instance is made from the template: drop the CPU features and the PCI claim names
+		// kept for the old one.
+		if kvbuilder.IsRestartRequested(kvvm) && (kvbuilder.HasArchCapabilitiesCPUFeatures(kvvm) || kvbuilder.HasLegacyPCIClaims(kvvm)) {
 			if err := h.updateKVVM(ctx, s); err != nil {
-				return false, fmt.Errorf("update the CPU features of the internal virtual machine before a restart: %w", err)
+				return false, fmt.Errorf("update the internal virtual machine before a restart: %w", err)
 			}
 		}
 		// Attaching a block device does not change the VirtualMachine spec, so a hotplug volume

@@ -297,7 +297,7 @@ var _ = Describe("LifecycleHandler", func() {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pciDevice, nodePCIDevice).WithIndex(vmObj, vmField, vmExtractValue).WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
 				if _, ok := obj.(*resourcev1.ResourceClaimTemplate); ok {
-					return errors.New(`resourceclaimtemplates.resource.k8s.io "pci-device-cr-template" already exists`)
+					return errors.New(`resourceclaimtemplates.resource.k8s.io "d8v-pci-device-cr-template" already exists`)
 				}
 
 				return nil
@@ -436,5 +436,25 @@ var _ = Describe("LifecycleHandler", func() {
 		})
 
 		Expect(spec.ObjectMeta.Annotations).To(BeEmpty())
+	})
+
+	It("should keep the template named before the d8v- prefix and add the template with the prefix", func() {
+		device := &v1alpha2.PCIDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "pci-device-1", Namespace: "default", UID: "pci-uid-1"},
+			Status:     v1alpha2.PCIDeviceStatus{Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-device-1", VendorID: "0000", DeviceID: "0000"}},
+		}
+		// A running virtual machine that started before the update refers to this template.
+		legacy := buildResourceClaimTemplate(device, "pci-device-1-template", buildResourceClaimTemplateSpec(device))
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByPCIDevice()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(device, legacy).WithIndex(vmObj, vmField, vmExtractValue).Build()
+
+		st := state.New(cl, newResource(cl, device))
+		_, err := NewLifecycleHandler(cl).Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(ResourceClaimTemplateName("pci-device-1")).To(Equal("d8v-pci-device-1-template"))
+		Expect(cl.Get(ctx, types.NamespacedName{Name: "d8v-pci-device-1-template", Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})).To(Succeed())
+		Expect(cl.Get(ctx, types.NamespacedName{Name: "pci-device-1-template", Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})).To(Succeed())
 	})
 })

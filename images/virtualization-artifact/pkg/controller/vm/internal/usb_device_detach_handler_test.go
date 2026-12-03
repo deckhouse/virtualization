@@ -102,9 +102,9 @@ var _ = Describe("USBDeviceDetachHandler", func() {
 				Expect(calls[0].Name).To(Equal(expectFirstDetachName))
 			}
 		},
-		Entry("removed from spec", false, true, true, 1, "usb-device-1"),
+		Entry("removed from spec", false, true, true, 2, "d8v-usb-device-1"),
 		Entry("in spec and ready", true, true, true, 0, ""),
-		Entry("in spec but not ready", true, true, false, 1, "usb-device-1"),
+		Entry("in spec but not ready", true, true, false, 2, "d8v-usb-device-1"),
 		Entry("no attached status means no detach", true, false, true, 0, ""),
 	)
 
@@ -136,4 +136,33 @@ var _ = Describe("USBDeviceDetachHandler", func() {
 		Entry("returns error", errors.New("boom"), true),
 		Entry("ignores not found", nil, false),
 	)
+
+	It("detaches a device attached under the name of the older releases", func() {
+		vm := &v1alpha2.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: "test-vm", Namespace: "default", UID: types.UID("vm-uid")},
+			Spec:       v1alpha2.VirtualMachineSpec{USBDevices: []v1alpha2.USBDeviceSpecRef{}},
+			Status: v1alpha2.VirtualMachineStatus{
+				Phase:      v1alpha2.MachineRunning,
+				USBDevices: []v1alpha2.USBDeviceStatusRef{{Name: "usb-device-1", Attached: true}},
+			},
+		}
+
+		fakeClient, _, st := setupEnvironment(vm)
+		handler = NewUSBDeviceDetachHandler(fakeClient, mockVirtCl)
+
+		mockVM := mockVirtCl.VirtualMachines("default").(*mockVirtualMachines)
+		mockVM.removeResourceClaimErrs = map[string]error{
+			"d8v-usb-device-1": errors.New(`resource claim "d8v-usb-device-1" it does not exist`),
+		}
+
+		_, err := handler.Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		var names []string
+		for _, call := range mockVM.removeResourceClaimCalls {
+			names = append(names, call.Name)
+		}
+
+		Expect(names).To(Equal([]string{"d8v-usb-device-1", "usb-device-1"}))
+	})
 })

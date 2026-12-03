@@ -570,6 +570,50 @@ var _ = Describe("SyncKvvmHandler", func() {
 		Entry("stay while no restart is requested", false, []virtv1.CPUFeature{{Name: "arch-capabilities", Policy: "require"}}),
 	)
 
+	DescribeTable("PCI claim names of the releases before the d8v- prefix",
+		func(restartRequested bool, expected string) {
+			vm := makeVM(v1alpha2.MachineRunning)
+			vm.Spec.PCIDevices = []v1alpha2.PCIDeviceSpecRef{{Name: "pci-a"}}
+			kvvm := makeKVVM(vm)
+
+			lastApplied, err := commonvm.LoadLastAppliedSpec(kvvm)
+			Expect(err).NotTo(HaveOccurred())
+
+			lastApplied.PCIDevices = vm.Spec.PCIDevices
+			Expect(commonvm.SetLastAppliedSpec(kvvm, &v1alpha2.VirtualMachine{Spec: *lastApplied})).To(Succeed())
+
+			kvvm.Spec.Template.Spec.ResourceClaims = []virtv1.ResourceClaim{{
+				PodResourceClaim: corev1.PodResourceClaim{Name: "pci-a", ResourceClaimTemplateName: ptr.To("pci-a-template")},
+			}}
+			kvvm.Spec.Template.Spec.Domain.Devices.HostDevices = []virtv1.HostDevice{{
+				Name:         "pci-a",
+				ClaimRequest: &virtv1.ClaimRequest{ClaimName: ptr.To("pci-a"), RequestName: ptr.To("req-pci-a")},
+			}}
+
+			if restartRequested {
+				kvvm.Status.StateChangeRequests = []virtv1.VirtualMachineStateChangeRequest{
+					{Action: virtv1.StopRequest}, {Action: virtv1.StartRequest},
+				}
+			}
+
+			kvvmi := makeKVVMI()
+			kvvmi.Status.Phase = virtv1.Running
+			kvvmi.Spec.ResourceClaims = kvvm.Spec.Template.Spec.ResourceClaims
+
+			fakeClient, reconcileObj, vmState = setupEnvironment(vm, kvvm, kvvmi, makeVMIP(), makeVMClass())
+
+			reconcile()
+
+			newKVVM := &virtv1.VirtualMachine{}
+			Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(vm), newKVVM)).To(Succeed())
+			Expect(newKVVM.Spec.Template.Spec.ResourceClaims).To(HaveLen(1))
+			Expect(newKVVM.Spec.Template.Spec.ResourceClaims[0].Name).To(Equal(expected))
+			Expect(newKVVM.Spec.Template.Spec.Domain.Devices.HostDevices[0].Name).To(Equal(expected))
+		},
+		Entry("give way to the prefixed names before a restart", true, "d8v-pci-a"),
+		Entry("stay while no restart is requested", false, "pci-a"),
+	)
+
 	It("should require restart when GPU devices change on a running VM", func() {
 		ip := makeVMIP()
 		vmClass := makeVMClass()

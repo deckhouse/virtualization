@@ -281,7 +281,7 @@ func ApplyVirtualMachineSpec(
 	setExtraPVCsAnnotation(kvvm)
 
 	kvvm.SetGPUDevices(vm.Name, vm.Spec.GPUs)
-	kvvm.SetPCIDevices(vm.Spec.PCIDevices)
+	kvvm.SetPCIDevices(vm.Spec.PCIDevices, kvvmi)
 
 	if err := kvvm.SetProvisioning(vm.Spec.Provisioning); err != nil {
 		return err

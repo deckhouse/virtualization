@@ -95,6 +95,15 @@ func TestMapResourceClaimTemplateToPCIDeviceName(t *testing.T) {
 		t.Fatalf("expected name from template suffix, got %q (%v)", name, ok)
 	}
 
+	templateWithPrefix := &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "d8v-pci-c-template"},
+	}
+
+	name, ok = mapResourceClaimTemplateToPCIDeviceName(templateWithPrefix)
+	if !ok || name != "pci-c" {
+		t.Fatalf("expected name from the template with the d8v- prefix, got %q (%v)", name, ok)
+	}
+
 	templateWithoutOwnerAndSuffix := &resourcev1.ResourceClaimTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "something-else"},
 	}

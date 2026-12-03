@@ -24,55 +24,104 @@ import (
 	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
-
-const PCINamePrefix = "pci-"
-
-func PCIResourceClaimTemplateName(deviceName string) string {
-	return deviceName + "-template"
-}
-
-func PCIResourceClaimRequestName(deviceName string) string {
-	return "req-" + deviceName
-}
 
 // SetPCIDevices attaches PCI devices through DRA resource claims: every device
 // references the ResourceClaimTemplate owned by its PCIDevice resource, so the
 // claim allocation both selects the exact device and pins the pod to its node.
-func (b *KVVM) SetPCIDevices(devices []v1alpha2.PCIDeviceSpecRef) {
+func (b *KVVM) SetPCIDevices(devices []v1alpha2.PCIDeviceSpecRef, kvvmi *virtv1.VirtualMachineInstance) {
 	devices = SortPCIDevices(devices)
 
+	// A claim is a PCI one by its template, not by the pci- prefix: a device name
+	// with a typo in the spec must not stay in the virtual machine forever.
+	// USB devices come through hotplug with the same template naming and stay.
+	removedClaims := make(map[string]struct{})
 	b.Resource.Spec.Template.Spec.ResourceClaims = slices.DeleteFunc(
 		b.Resource.Spec.Template.Spec.ResourceClaims,
 		func(claim virtv1.ResourceClaim) bool {
-			return strings.HasPrefix(claim.Name, PCINamePrefix) &&
-				claim.ResourceClaimTemplateName != nil &&
-				*claim.ResourceClaimTemplateName == PCIResourceClaimTemplateName(claim.Name)
+			if !isPCIClaim(claim) {
+				return false
+			}
+
+			removedClaims[claim.Name] = struct{}{}
+
+			return true
 		},
 	)
 	b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices = slices.DeleteFunc(
 		b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices,
 		func(hostDevice virtv1.HostDevice) bool {
-			return strings.HasPrefix(hostDevice.Name, PCINamePrefix) && hostDevice.ClaimRequest != nil
+			if hostDevice.ClaimRequest == nil || hostDevice.ClaimName == nil {
+				return false
+			}
+
+			_, removed := removedClaims[*hostDevice.ClaimName]
+
+			return removed
 		},
 	)
 
+	legacyClaims := runningLegacyPCIClaims(b.Resource, kvvmi)
+
 	for _, device := range devices {
+		claimName := deviceclaim.ClaimName(device.Name)
+		templateName := deviceclaim.TemplateName(device.Name)
+
+		if _, ok := legacyClaims[device.Name]; ok {
+			claimName = device.Name
+			templateName = deviceclaim.LegacyTemplateName(device.Name)
+		}
+
 		b.Resource.Spec.Template.Spec.ResourceClaims = append(b.Resource.Spec.Template.Spec.ResourceClaims, virtv1.ResourceClaim{
 			PodResourceClaim: corev1.PodResourceClaim{
-				Name:                      device.Name,
-				ResourceClaimTemplateName: ptr.To(PCIResourceClaimTemplateName(device.Name)),
+				Name:                      claimName,
+				ResourceClaimTemplateName: ptr.To(templateName),
 			},
 		})
 		b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices = append(b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices, virtv1.HostDevice{
-			Name: device.Name,
+			Name: claimName,
 			ClaimRequest: &virtv1.ClaimRequest{
-				ClaimName:   ptr.To(device.Name),
-				RequestName: ptr.To(PCIResourceClaimRequestName(device.Name)),
+				ClaimName:   ptr.To(claimName),
+				RequestName: ptr.To(deviceclaim.RequestName(device.Name)),
 			},
 		})
 	}
+}
+
+// HasLegacyPCIClaims reports whether the virtual machine has PCI claims named before the d8v- prefix.
+func HasLegacyPCIClaims(kvvm *virtv1.VirtualMachine) bool {
+	return slices.ContainsFunc(kvvm.Spec.Template.Spec.ResourceClaims, isLegacyPCIClaim)
+}
+
+func isPCIClaim(claim virtv1.ResourceClaim) bool {
+	return !claim.Hotpluggable &&
+		claim.ResourceClaimTemplateName != nil &&
+		*claim.ResourceClaimTemplateName == deviceclaim.TemplateNameOfClaim(claim.Name)
+}
+
+func isLegacyPCIClaim(claim virtv1.ResourceClaim) bool {
+	return isPCIClaim(claim) && deviceclaim.DeviceName(claim.Name) == claim.Name
+}
+
+// runningLegacyPCIClaims returns the PCI claims named before the d8v- prefix that the running
+// instance uses. They stay until a restart: KubeVirt requires a restart to rename a claim.
+func runningLegacyPCIClaims(kvvm *virtv1.VirtualMachine, kvvmi *virtv1.VirtualMachineInstance) map[string]struct{} {
+	claims := make(map[string]struct{})
+	if kvvmi == nil || kvvmi.DeletionTimestamp != nil ||
+		(kvvmi.Status.Phase != virtv1.Running && kvvmi.Status.Phase != virtv1.Scheduled) ||
+		IsRestartRequested(kvvm) {
+		return claims
+	}
+
+	for _, claim := range kvvmi.Spec.ResourceClaims {
+		if isLegacyPCIClaim(claim) {
+			claims[claim.Name] = struct{}{}
+		}
+	}
+
+	return claims
 }
 
 // SortPCIDevices orders devices by name so that reordering the spec list is a no-op.
