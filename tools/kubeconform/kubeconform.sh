@@ -56,9 +56,16 @@ else
   exit 1
 fi
 
-if [[ ! -d kubeconform.git ]]; then
-  echo Clone kubeconform repository to transform schemas ...
-  git clone https://github.com/yannh/kubeconform.git kubeconform.git
+# The schema converter of kubeconform: from PATH (the CI image has it), or from
+# a clone of the kubeconform repository.
+if which openapi2jsonschema.py 2>&1 >/dev/null ; then
+  OPENAPI2JSONSCHEMA=openapi2jsonschema.py
+else
+  if [[ ! -d kubeconform.git ]]; then
+    echo Clone kubeconform repository to transform schemas ...
+    git clone https://github.com/yannh/kubeconform.git kubeconform.git
+  fi
+  OPENAPI2JSONSCHEMA="$(pwd)/kubeconform.git/scripts/openapi2jsonschema.py"
 fi
 
 if [[ ! -d schemas ]]; then
@@ -99,16 +106,16 @@ if [[ ! -d schemas ]]; then
   export FILENAME_FORMAT='{kind}-{group}-{version}'
   echo Transform Deckhouse CRDs ...
   for crdYaml in *.yaml ; do
-    ../kubeconform.git/scripts/openapi2jsonschema.py $crdYaml
+    "$OPENAPI2JSONSCHEMA" $crdYaml
   done
   echo Transform Embedded Kubevirt and CDI CRDs ...
   for crdYaml in ../../../crds/embedded/*.yaml ; do
-    ../kubeconform.git/scripts/openapi2jsonschema.py $crdYaml
+    "$OPENAPI2JSONSCHEMA" $crdYaml
   done
 
   echo Transform Virtualization module CRDs ...
   for crdYaml in $( ls -1 ../../../crds/*.yaml | grep -v doc-ru- ) ; do
-    ../kubeconform.git/scripts/openapi2jsonschema.py $crdYaml
+    "$OPENAPI2JSONSCHEMA" $crdYaml
   done
 
   # Transform Descheduler CRD schemas
@@ -126,7 +133,7 @@ if [[ ! -f schemas/ciliumclusterwidenetworkpolicy-cilium-v2.json ]]; then
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/refs/heads/main/modules/021-cni-cilium/crds/cilium/ciliumclusterwidenetworkpolicies.yaml
   export FILENAME_FORMAT='{kind}-{group}-{version}'
   echo Transform Cilium CRDs ...
-  ../kubeconform.git/scripts/openapi2jsonschema.py ciliumclusterwidenetworkpolicies.yaml
+  "$OPENAPI2JSONSCHEMA" ciliumclusterwidenetworkpolicies.yaml
   cd ..
 fi
 

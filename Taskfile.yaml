@@ -223,13 +223,18 @@ tasks:
         fi
         echo "==> shellcheck will scan $(printf '%s\n' "$EXPANDED" | wc -l | tr -d ' ') files:"
         printf '  %s\n' $EXPANDED
-        echo "==> running shellcheck (koalaman/shellcheck-alpine:v0.11.0)"
-        docker run --rm \
-          -v "$PWD:/mnt" \
-          -w /mnt \
-          koalaman/shellcheck-alpine:v0.11.0 \
-          shellcheck \
-          $EXPANDED
+        if command -v shellcheck >/dev/null; then
+          echo "==> running $(shellcheck --version | sed -n 's/^version: /shellcheck /p')"
+          shellcheck $EXPANDED
+        else
+          echo "==> running shellcheck (koalaman/shellcheck-alpine:v0.11.0)"
+          docker run --rm \
+            -v "$PWD:/mnt" \
+            -w /mnt \
+            koalaman/shellcheck-alpine:v0.11.0 \
+            shellcheck \
+            $EXPANDED
+        fi
         echo "==> shellcheck: no issues found"
 
   lint:doc-ru:
@@ -243,11 +248,72 @@ tasks:
 
   lint:prettier:yaml:
     desc: "Check if yaml files are prettier-formatted."
+    # prettier from PATH (the CI image has 3.2.5), else the image of the same
+    # version.
     cmds:
       - |
-        docker run --rm \
-          -v ./:/tmp/virt ghcr.io/deckhouse/virtualization/prettier:3.2.5 \
-          sh -c "cd /tmp/virt ; prettier -c \"**/*.yaml\" \"**/*.yml\""
+        if command -v prettier >/dev/null; then
+          prettier -c "**/*.yaml" "**/*.yml"
+        else
+          docker run --rm \
+            -v ./:/tmp/virt ghcr.io/deckhouse/virtualization/prettier:3.2.5 \
+            sh -c "cd /tmp/virt ; prettier -c \"**/*.yaml\" \"**/*.yml\""
+        fi
+
+  lint:go:
+    desc: "Run golangci-lint in every directory with a .golangci.yaml"
+    preconditions:
+      - sh: command -v golangci-lint
+        msg: "golangci-lint is not in PATH: install GOLANGCI_LINT_VERSION of .gitlab/ci/variables.yml"
+    cmds:
+      - bash .gitlab/ci/scripts/bash/lint-go.sh
+
+  validation:gens:
+    desc: "Regenerate the files of COMPONENT (virtualization-artifact, vm-route-forge, api) and fail on a diff"
+    requires:
+      vars: [COMPONENT]
+    cmds:
+      - |
+        set -e
+        # `go install tool` puts moq, ginkgo and others in $(go env GOPATH)/bin;
+        # the //go:generate directives call them by name.
+        export PATH="$(go env GOPATH)/bin:${PATH}"
+        case "{{.COMPONENT}}" in
+          virtualization-artifact)
+            (cd images/virtualization-artifact && go install tool)
+            task controller:dev:gogenerate
+            folder=images/virtualization-artifact
+            ;;
+          vm-route-forge)
+            # bpf2go needs clang, llvm-strip and the libbpf headers.
+            (cd images/vm-route-forge && go generate ./...)
+            folder=images/vm-route-forge
+            ;;
+          api)
+            # `task generate` is defined in api/Taskfile.dist.yaml.
+            (cd api && go install tool && task generate)
+            folder=api
+            ;;
+          *)
+            echo "Unknown COMPONENT: {{.COMPONENT}}"; exit 1 ;;
+        esac
+        if ! git diff --exit-code -- "$folder"; then
+          echo "[ERROR] Generated files out of date: run 'task validation:gens COMPONENT={{.COMPONENT}}' and commit the diff."
+          exit 1
+        fi
+        echo "OK: $folder"
+
+  test:scripts:js:
+    desc: "Run the tests of the JS scripts of the pipeline"
+    dir: .gitlab/scripts/js
+    cmds:
+      - npm ci --no-audit --no-fund
+      - npm test
+
+  test:mr-labels:
+    desc: "Run the tests of the merge request labeling script"
+    cmds:
+      - bash .gitlab/ci/scripts/bash/mr-labels_test.sh
 
   validation:changelog:
     desc: "Run the unit tests of tools/changelog, the tool that reads ```changes blocks"
