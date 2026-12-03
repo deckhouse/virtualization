@@ -1,3 +1,53 @@
+- version: v1.13.1
+  date: "2026-12-03"
+  highlights:
+    - en: Virtual machines (VMs) that were running on AMD nodes before the upgrade to 1.13 can be live migrated without a restart. The release also fixes the start of VMs with PCI passthrough and moving VMs to another site, and patches vulnerabilities.
+      ru: Виртуальные машины (ВМ), которые работали на узлах AMD до обновления на 1.13, можно мигрировать вживую без перезапуска. В релизе также исправлены запуск ВМ с пробросом PCI-устройства и перенос ВМ на другую площадку, устранены уязвимости.
+  fixes:
+    virtual-machines:
+      - en: Virtual machines that were running on AMD nodes before the upgrade to 1.13 can be live migrated without a restart. Previously, no other node could accept such virtual machines, and the migration failed.
+        ru: ВМ, которые работали на узлах AMD до обновления на 1.13, можно мигрировать вживую без перезапуска. Раньше такие ВМ не мог принять ни один другой узел, и миграция завершалась ошибкой.
+      - en: Virtual machines with a [VirtualMachineClass](/modules/virtualization/cr.html#virtualmachineclass) of the `Discovery` type get the `arch-capabilities` CPU flags that were missing in 1.13.0. Without these flags, the guest OS turns on extra protections against processor vulnerabilities and runs slower. To avoid a less protected processor, such virtual machines run and migrate only on AMD nodes and on Intel nodes with the same flags.
+        ru: ВМ с [VirtualMachineClass](/modules/virtualization/cr.html#virtualmachineclass) типа `Discovery` получают флаги процессора `arch-capabilities`, которых не было в 1.13.0. Без этих флагов гостевая ОС включает лишние защиты от уязвимостей процессора и работает медленнее. Чтобы такая ВМ не попала на менее защищённый процессор, она запускается и мигрирует только на узлах AMD и на узлах Intel с теми же флагами.
+      - en: Fixed the start of virtual machines with PCI passthrough.
+        ru: Исправлен запуск ВМ с пробросом PCI-устройства.
+      - en: After a module upgrade, running virtual machines update their firmware with one live migration. Previously, some virtual machines migrated twice or kept the old firmware.
+        ru: После обновления модуля работающие ВМ обновляют прошивку за одну живую миграцию. Раньше часть ВМ мигрировала дважды или оставалась со старой прошивкой.
+      - en: The `Completed` condition of the [VirtualMachineOperation](/modules/virtualization/cr.html#virtualmachineoperation) resource reports why moving a virtual machine to another site was rejected. A rejected move no longer repeats automatically.
+        ru: В условие `Completed` ресурса [VirtualMachineOperation](/modules/virtualization/cr.html#virtualmachineoperation) добавлена причина отказа в переносе ВМ на другую площадку. Отклонённый перенос больше не повторяется автоматически.
+      - en: Fixed the restart after a guest OS crash for virtual machines moved from another site.
+        ru: Исправлен перезапуск после сбоя гостевой ОС для ВМ, перенесённых с другой площадки.
+      - en: Virtual machines with additional networks cannot be moved to another site. An attempt to move such a virtual machine fails right away, not after five minutes.
+        ru: ВМ с дополнительными сетями нельзя перенести на другую площадку. Попытка перенести такую ВМ завершается ошибкой сразу, а не через пять минут.
+      - en: The error on a change of a virtual machine during its move to another site names the [VirtualMachineOperation](/modules/virtualization/cr.html#virtualmachineoperation) resource to delete before the change. Deleting this resource cancels the move.
+        ru: Ошибка при изменении ВМ во время переноса на другую площадку называет ресурс [VirtualMachineOperation](/modules/virtualization/cr.html#virtualmachineoperation), который нужно удалить, чтобы изменить ВМ. Удаление этого ресурса отменяет перенос.
+      - en: When a virtual machine is moved to another site, the source virtual machine and its disks are deleted only after the virtual machine starts on the new site.
+        ru: При переносе на другую площадку исходная ВМ и её диски удаляются только после запуска ВМ на новой площадке.
+      - en: Windows virtual machines moved from another site live migrate and move further without a restart.
+        ru: ВМ с Windows, перенесённые с другой площадки, мигрируют вживую и переносятся дальше без перезапуска.
+      - en: Fixed a hang on the start of a virtual machine that was moved to another site and back.
+        ru: Исправлено зависание запуска ВМ, которую перенесли на другую площадку и обратно.
+      - en: Deleting the source virtual machine and its project after an interrupted move to another site no longer hangs.
+        ru: Удаление исходной ВМ и её проекта после прерванного переноса на другую площадку больше не зависает.
+  security:
+    module:
+      - en: |-
+          Fixed vulnerabilities:
+            - CVE-2026-97054
+            - CVE-2026-119299
+            - CVE-2026-128085
+            - GHSA-jp3c-6v3g-mpxv
+        ru: |-
+          Исправлены уязвимости:
+            - CVE-2026-97054
+            - CVE-2026-119299
+            - CVE-2026-128085
+            - GHSA-jp3c-6v3g-mpxv
+  upgrade:
+    - en: During the upgrade to this version, running virtual machines will be automatically migrated to update their firmware version.
+      ru: В процессе обновления до этой версии работающие виртуальные машины будут автоматически мигрированы для обновления версии прошивки.
+    - en: Update the module on all sites between which virtual machines are moved. A site with version 1.13.0 cannot accept a virtual machine from a site with version 1.13.1, and the move fails with a message to update the module on the receiving site.
+      ru: Обновите модуль на всех площадках, между которыми переносятся ВМ. Площадка с версией 1.13.0 не может принять ВМ с площадки с версией 1.13.1, и перенос завершается ошибкой с предложением обновить модуль на принимающей площадке.
 - version: v1.13.0
   date: "2026-11-17"
   highlights:
