@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -386,10 +387,18 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 				IPAddress: "10.66.10.1",
 			},
 		}
-		Expect(asPeer.Create(ctx, request, client.DryRunAll)).To(Succeed(), "the peer may create a request to receive")
+		// The peering module lets a peer write only into a namespace that has the label of the pair. Its
+		// controller removes a label that it did not set, so each attempt sets the label again.
+		pairing := []byte(`{"metadata":{"labels":{"` + peer + `.peer.peering.deckhouse.io/virtualization":"true"}}}`)
+		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: dst.Namespace().Name}}
+
+		Eventually(func(g Gomega) {
+			g.Expect(dst.GenericClient().Patch(ctx, namespace, client.RawPatch(types.MergePatchType, pairing))).To(Succeed())
+			g.Expect(asPeer.Create(ctx, request.DeepCopy(), client.DryRunAll)).To(Succeed())
+			g.Expect(client.IgnoreAlreadyExists(asPeer.Create(ctx, request.DeepCopy()))).To(Succeed())
+		}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "the peer may create a request to receive")
 
 		// An administrator cancels an incoming move by deleting the request; the policy leaves that to RBAC.
-		Expect(asPeer.Create(ctx, request)).To(Succeed())
 		dst.DeferDelete(request)
 		Expect(dst.GenericClient().Delete(ctx, request)).To(Succeed(), "an administrator may delete a request to receive")
 
@@ -404,8 +413,10 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		kvvm.SetGroupVersionKind(schema.GroupVersionKind{Group: "internal.virtualization.deckhouse.io", Version: "v1", Kind: "InternalVirtualizationVirtualMachine"})
 		kvvm.SetNamespace(dst.Namespace().Name)
 		kvvm.SetName("policy-check")
-		err = asPeer.Create(ctx, kvvm, client.DryRunAll)
-		Expect(err).To(HaveOccurred(), "the peer may not write other internal resources")
-		Expect(err.Error()).To(ContainSubstring("virtualization-restricted-access-policy"))
+
+		Eventually(func(g Gomega) {
+			g.Expect(dst.GenericClient().Patch(ctx, namespace, client.RawPatch(types.MergePatchType, pairing))).To(Succeed())
+			g.Expect(asPeer.Create(ctx, kvvm.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring("virtualization-restricted-access-policy")))
+		}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "the peer may not write other internal resources")
 	})
 })

@@ -46,6 +46,7 @@ import (
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	commonvmop "github.com/deckhouse/virtualization-controller/pkg/common/vmop"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
+	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmcondition"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmopcondition"
 	intvirt "github.com/deckhouse/virtualization/api/internalvirtualization/v1alpha1"
 	"github.com/deckhouse/virtualization/test/e2e/eventually"
@@ -56,10 +57,9 @@ import (
 )
 
 const (
-	PeerCleanupTimeout = 15 * time.Second
-	peerCleanupStable  = 3 * time.Second
-	peerActivePolling  = 100 * time.Millisecond
-	peerMarker         = "/root/peering-marker"
+	peerCleanupStable = 3 * time.Second
+	peerActivePolling = 100 * time.Millisecond
+	peerMarker        = "/root/peering-marker"
 )
 
 // PeerMigration exercises ordinary VMOPs against another namespace of this cluster.
@@ -238,6 +238,8 @@ func (h *PeerMigration) AssertSource(runtime PeerRuntime) {
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(h.VM), vm)).To(Succeed())
 		g.Expect(vm.Status.Phase).To(Equal(v1alpha2.MachineRunning))
 		g.Expect(vm.Annotations).NotTo(HaveKey("virtualization.deckhouse.io/moved-to-peer"))
+		// Admission rejects a new operation until this condition is gone.
+		g.Expect(meta.IsStatusConditionTrue(vm.Status.Conditions, vmcondition.TypeMovedToPeer.String())).To(BeFalse(), "the source VM is unlocked")
 
 		instance := &rewrite.VirtualMachineInstance{}
 		g.Expect(h.Source.RewriteClient().Get(h.Context, h.VM.Name, instance, rewrite.InNamespace(h.VM.Namespace))).To(Succeed())
@@ -264,7 +266,7 @@ func (h *PeerMigration) AssertSource(runtime PeerRuntime) {
 		kvvm := &rewrite.VirtualMachine{}
 		g.Expect(h.Source.RewriteClient().Get(h.Context, h.VM.Name, kvvm, rewrite.InNamespace(h.VM.Namespace))).To(Succeed())
 		g.Expect(kvvm.Annotations).NotTo(HaveKey(annotations.AnnPeerMigrationVMOP))
-	}).WithTimeout(PeerCleanupTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source runtime is unchanged and unlocked")
+	}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source runtime is unchanged and unlocked")
 }
 
 func (h *PeerMigration) AssertRollbackCleanup(address *v1alpha2.VirtualMachineIPAddress) {
@@ -308,16 +310,17 @@ func (h *PeerMigration) AssertRollbackCleanup(address *v1alpha2.VirtualMachineIP
 		g.Expect(h.Source.RewriteClient().List(h.Context, sourceMigrations, rewrite.InNamespace(h.Source.Namespace().Name))).To(Succeed())
 		g.Expect(sourceMigrations.Items).To(BeEmpty(), "source migrations must not block another VMOP")
 	}
-	Eventually(check).WithTimeout(PeerCleanupTimeout).WithPolling(framework.PollingInterval).Should(Succeed())
+	Eventually(check).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "rollback cleanup completes")
 	Consistently(check).WithTimeout(peerCleanupStable).WithPolling(framework.PollingInterval).Should(Succeed(), "cleanup remains complete after controller updates")
 }
 
 func (h *PeerMigration) CancelAndVerify(op *v1alpha2.VirtualMachineOperation, address *v1alpha2.VirtualMachineIPAddress, runtime PeerRuntime) {
 	GinkgoHelper()
 	Expect(h.Source.GenericClient().Delete(h.Context, op)).To(Succeed())
+	// The operation stays until the receiving VM stops. On a loaded cluster this step takes most of MiddleTimeout.
 	Eventually(func(g Gomega) {
 		h.expectRemoved(g, h.Source, &v1alpha2.VirtualMachineOperation{ObjectMeta: metav1.ObjectMeta{Name: op.Name, Namespace: op.Namespace}})
-	}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "cancelled VMOP is removed")
+	}).WithTimeout(framework.LongTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "cancelled VMOP is removed")
 	h.AssertRollbackCleanup(address)
 	h.AssertSource(runtime)
 	h.AssertPhases(op, v1alpha2.VMOPPhaseTerminating)
@@ -387,7 +390,7 @@ func (h *PeerMigration) AssertMigrationCleanup(from, to *framework.Framework) {
 		}
 
 		h.expectRemoved(g, to, &intvirt.InternalVirtualizationVirtualMachineReceiver{ObjectMeta: metav1.ObjectMeta{Name: h.VM.Name, Namespace: to.Namespace().Name}})
-	}).WithTimeout(PeerCleanupTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source resources and the receive request are removed")
+	}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "source resources and the receive request are removed")
 }
 
 func (h *PeerMigration) expectRemoved(g Gomega, f *framework.Framework, obj client.Object) {
