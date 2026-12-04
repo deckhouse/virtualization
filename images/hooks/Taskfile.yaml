@@ -8,6 +8,7 @@ tasks:
         go tool ginkgo -v \
           --race \
           --keep-going \
+          --cover --coverprofile=cover.out \
           --output-dir=tmp/junit --junit-report=junit.xml \
           {{ if .FOCUS -}}
           --focus "{{ .FOCUS }}" \

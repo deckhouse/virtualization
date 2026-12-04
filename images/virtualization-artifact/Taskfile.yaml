@@ -47,7 +47,7 @@ tasks:
     desc: "Run go unit tests"
     cmds:
       - |
-        go tool ginkgo -v -r --keep-going --output-dir=tmp/junit --junit-report=junit.xml pkg/
+        go tool ginkgo -v -r --keep-going --cover --coverprofile=cover.out --output-dir=tmp/junit --junit-report=junit.xml pkg/
       - |
         go tool ginkgo --tags=DEV -v -r --keep-going --output-dir=tmp/junit --junit-report=junit-dev.xml pkg/
 
