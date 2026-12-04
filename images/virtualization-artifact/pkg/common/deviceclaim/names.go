@@ -14,8 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package deviceclaim names the resource claims through which USB and PCI devices
-// reach a virtual machine.
+// Package deviceclaim names and keeps the resource claims and claim templates through which
+// USB and PCI devices reach a virtual machine.
 package deviceclaim
 
 import "strings"

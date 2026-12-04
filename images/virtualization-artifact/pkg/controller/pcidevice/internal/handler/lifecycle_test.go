@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/indexer"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/pcidevice/internal/state"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/reconciler"
@@ -374,6 +375,8 @@ var _ = Describe("LifecycleHandler", func() {
 				Name:      ResourceClaimTemplateName("pci-device-cr"),
 				Namespace: "default",
 				Labels:    map[string]string{"keep": "me"},
+				// The controller made it: the device controls it.
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pciDevice, v1alpha2.SchemeGroupVersion.WithKind(v1alpha2.PCIDeviceKind))},
 			},
 			Spec: buildResourceClaimTemplateSpec(pciDevice),
 		}
@@ -393,6 +396,134 @@ var _ = Describe("LifecycleHandler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Labels).To(HaveKeyWithValue("keep", "me"))
 		Expect(stored.Annotations).NotTo(HaveKey(annotations.AnnPCIClaimSpecHash))
+	})
+
+	DescribeTable("should add the heritage label to the templates it keeps",
+		func(templateName string) {
+			pciDevice := &v1alpha2.PCIDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr", Namespace: "default", UID: "pci-uid-1"},
+				Status:     v1alpha2.PCIDeviceStatus{Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"}},
+			}
+
+			nodePCIDevice := &v1alpha2.NodePCIDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr"},
+				Status: v1alpha2.NodePCIDeviceStatus{
+					Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"},
+					NodeName:   "node-1",
+					Conditions: []metav1.Condition{{Type: string(nodepcidevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodepcidevicecondition.Ready), Message: "Node status"}},
+				},
+			}
+
+			template := &resourcev1.ResourceClaimTemplate{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      templateName,
+					UID:       "template-uid-1",
+					Namespace: "default",
+					// The controller made it: the device controls it.
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(pciDevice, v1alpha2.SchemeGroupVersion.WithKind(v1alpha2.PCIDeviceKind))},
+				},
+				Spec: buildResourceClaimTemplateSpec(pciDevice),
+			}
+
+			vmObj, vmField, vmExtractValue := indexer.IndexVMByPCIDevice()
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pciDevice, nodePCIDevice, template).WithIndex(vmObj, vmField, vmExtractValue).Build()
+
+			res := newResource(cl, pciDevice)
+
+			st := state.New(cl, res)
+			h := NewLifecycleHandler(cl)
+			_, err := h.Handle(ctx, st)
+			Expect(err).NotTo(HaveOccurred())
+
+			stored := &resourcev1.ResourceClaimTemplate{}
+			Expect(cl.Get(ctx, types.NamespacedName{Name: templateName, Namespace: "default"}, stored)).To(Succeed())
+			Expect(stored.Labels).To(HaveKeyWithValue(annotations.HeritageLabel, annotations.HeritageValue))
+			Expect(metav1.IsControlledBy(stored, pciDevice)).To(BeTrue())
+			Expect(stored.UID).To(Equal(types.UID("template-uid-1")))
+		},
+		Entry("template with the d8v- prefix", ResourceClaimTemplateName("pci-device-cr")),
+		// Virtual machines that started before the d8v- prefix migrate through it.
+		Entry("template with the old name", deviceclaim.LegacyTemplateName("pci-device-cr")),
+	)
+
+	It("should delete a template with the old name that the device does not control", func() {
+		pciDevice := &v1alpha2.PCIDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr", Namespace: "default", UID: "pci-uid-1"},
+			Status:     v1alpha2.PCIDeviceStatus{Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"}},
+		}
+
+		nodePCIDevice := &v1alpha2.NodePCIDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr"},
+			Status: v1alpha2.NodePCIDeviceStatus{
+				Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"},
+				NodeName:   "node-1",
+				Conditions: []metav1.Condition{{Type: string(nodepcidevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodepcidevicecondition.Ready), Message: "Node status"}},
+			},
+		}
+
+		// Someone else made it with the old name of the device template.
+		template := &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: deviceclaim.LegacyTemplateName("pci-device-cr"), Namespace: "default"},
+			Spec:       buildResourceClaimTemplateSpec(pciDevice),
+		}
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByPCIDevice()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pciDevice, nodePCIDevice, template).WithIndex(vmObj, vmField, vmExtractValue).Build()
+
+		res := newResource(cl, pciDevice)
+
+		st := state.New(cl, res)
+		h := NewLifecycleHandler(cl)
+		_, err := h.Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		err = cl.Get(ctx, types.NamespacedName{Name: deviceclaim.LegacyTemplateName("pci-device-cr"), Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		stored := &resourcev1.ResourceClaimTemplate{}
+		Expect(cl.Get(ctx, types.NamespacedName{Name: ResourceClaimTemplateName("pci-device-cr"), Namespace: "default"}, stored)).To(Succeed())
+		Expect(metav1.IsControlledBy(stored, pciDevice)).To(BeTrue())
+	})
+
+	It("should recreate a template the device does not control", func() {
+		pciDevice := &v1alpha2.PCIDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr", Namespace: "default", UID: "pci-uid-1"},
+			Status:     v1alpha2.PCIDeviceStatus{Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"}},
+		}
+
+		nodePCIDevice := &v1alpha2.NodePCIDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "pci-device-cr"},
+			Status: v1alpha2.NodePCIDeviceStatus{
+				Attributes: v1alpha2.NodePCIDeviceAttributes{Name: "pci-name", VendorID: "1234", DeviceID: "5678"},
+				NodeName:   "node-1",
+				Conditions: []metav1.Condition{{Type: string(nodepcidevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodepcidevicecondition.Ready), Message: "Node status"}},
+			},
+		}
+
+		template := &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      ResourceClaimTemplateName("pci-device-cr"),
+				Namespace: "default",
+				Labels:    map[string]string{"keep": "me"},
+			},
+			Spec: buildResourceClaimTemplateSpec(pciDevice),
+		}
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByPCIDevice()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pciDevice, nodePCIDevice, template).WithIndex(vmObj, vmField, vmExtractValue).Build()
+
+		res := newResource(cl, pciDevice)
+
+		st := state.New(cl, res)
+		h := NewLifecycleHandler(cl)
+		_, err := h.Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		stored := &resourcev1.ResourceClaimTemplate{}
+		Expect(cl.Get(ctx, types.NamespacedName{Name: ResourceClaimTemplateName("pci-device-cr"), Namespace: "default"}, stored)).To(Succeed())
+		Expect(metav1.IsControlledBy(stored, pciDevice)).To(BeTrue())
+		Expect(stored.Labels).NotTo(HaveKey("keep"))
+		Expect(stored.Labels).To(HaveKeyWithValue(annotations.HeritageLabel, annotations.HeritageValue))
 	})
 
 	It("should not recreate ResourceClaimTemplate when spec hash matches", func() {

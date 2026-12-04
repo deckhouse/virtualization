@@ -130,4 +130,67 @@ spec:
   matchResources:
     namespaceSelector: {}
     objectSelector: {}
+{{- if eq (include "virtualization-dra.isEnabled" .) "true" }}
+---
+# A USB or PCI device reaches a project only through the claim templates of the module,
+# so a user cannot request a device of another project with an own claim.
+# The policy sees only claims and templates with the device classes of the module.
+# Only CREATE: the spec of both kinds is immutable, and system components such as
+# kube-scheduler update the metadata of a claim, for example its finalizers.
+apiVersion: {{ $apiVersion }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+  name: d8-virtualization-device-claim-access-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups:
+          - "resource.k8s.io"
+        apiVersions: ["v1"]
+        operations:
+          - "CREATE"
+        resources:
+          - "resourceclaims"
+          - "resourceclaimtemplates"
+  matchConditions:
+    - name: requests-module-device-class
+      expression: |
+        (
+          request.resource.resource == "resourceclaims" &&
+          has(object.spec.devices) && has(object.spec.devices.requests) &&
+          object.spec.devices.requests.exists(r,
+            (has(r.exactly) && r.exactly.deviceClassName in ["usb-devices.virtualization.deckhouse.io", "pci-devices.virtualization.deckhouse.io"]) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in ["usb-devices.virtualization.deckhouse.io", "pci-devices.virtualization.deckhouse.io"])))
+        ) || (
+          request.resource.resource == "resourceclaimtemplates" &&
+          has(object.spec.spec) && has(object.spec.spec.devices) && has(object.spec.spec.devices.requests) &&
+          object.spec.spec.devices.requests.exists(r,
+            (has(r.exactly) && r.exactly.deviceClassName in ["usb-devices.virtualization.deckhouse.io", "pci-devices.virtualization.deckhouse.io"]) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in ["usb-devices.virtualization.deckhouse.io", "pci-devices.virtualization.deckhouse.io"])))
+        )
+  validations:
+    # kube-controller-manager creates the claim of a pod from the template:
+    # with service account credentials as a service account of kube-system.
+    - expression: |
+        request.userInfo.username == "system:kube-controller-manager" ||
+        request.userInfo.username.startsWith("system:serviceaccount:kube-system:") ||
+        request.userInfo.username.startsWith("system:serviceaccount:d8-virtualization:")
+      message: "Only the virtualization module can create a ResourceClaim or a ResourceClaimTemplate that requests a USB or PCI device of the module. To give a device to a virtual machine, add it to the virtual machine specification."
+---
+apiVersion: {{ $apiVersion }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+  name: d8-virtualization-device-claim-access-policy-binding
+spec:
+  policyName: d8-virtualization-device-claim-access-policy
+  validationActions:
+    - "Deny"
+  matchResources:
+    namespaceSelector: {}
+    objectSelector: {}
+{{- end }}
 {{- end }}

@@ -79,6 +79,10 @@ func (h *LifecycleHandler) Handle(ctx context.Context, s state.USBDeviceState) (
 		return reconcile.Result{}, err
 	}
 
+	if err := deviceclaim.EnsureLegacyTemplate(ctx, h.client, s.USBDevice().Current()); err != nil {
+		return reconcile.Result{}, err
+	}
+
 	if err := h.syncAttached(ctx, s); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -156,7 +160,9 @@ func (h *LifecycleHandler) ensureResourceClaimTemplate(ctx context.Context, s st
 	}
 
 	if !apierrors.IsNotFound(err) {
-		if !claimTemplateUpToDate(template, desiredSpec) {
+		// A template the device does not control is not ours: a virtual machine must
+		// not get the device through a template someone else wrote.
+		if !claimTemplateUpToDate(template, desiredSpec) || !metav1.IsControlledBy(template, usbDevice) {
 			if err := h.client.Delete(ctx, template); err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf("failed to delete outdated ResourceClaimTemplate: %w", err)
 			}
@@ -173,9 +179,11 @@ func (h *LifecycleHandler) ensureResourceClaimTemplate(ctx context.Context, s st
 			}
 
 			log.Info("recreated ResourceClaimTemplate for USBDevice", "template", templateName)
+
+			return nil
 		}
 
-		return nil
+		return deviceclaim.EnsureHeritageLabel(ctx, h.client, template)
 	}
 
 	template = buildResourceClaimTemplate(usbDevice, templateName, desiredSpec)
@@ -270,6 +278,7 @@ func buildResourceClaimTemplate(usbDevice *v1alpha2.USBDevice, name string, spec
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            name,
 			Namespace:       usbDevice.Namespace,
+			Labels:          deviceclaim.TemplateLabels(),
 			Annotations:     map[string]string{annotations.AnnUSBClaimSpecHash: claimSpecHash(spec)},
 			OwnerReferences: []metav1.OwnerReference{service.MakeControllerOwnerReference(usbDevice)},
 		},

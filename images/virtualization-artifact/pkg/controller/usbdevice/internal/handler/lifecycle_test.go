@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	"github.com/deckhouse/virtualization-controller/pkg/common/deviceclaim"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/indexer"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/reconciler"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/usbdevice/internal/state"
@@ -510,6 +511,8 @@ var _ = Describe("LifecycleHandler", func() {
 				Name:      ResourceClaimTemplateName("usb-device-cr"),
 				Namespace: "default",
 				Labels:    map[string]string{"keep": "me"},
+				// The controller made it: the device controls it.
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(usbDevice, v1alpha2.SchemeGroupVersion.WithKind(v1alpha2.USBDeviceKind))},
 			},
 			Spec: buildResourceClaimTemplateSpec(usbDevice),
 		}
@@ -536,6 +539,155 @@ var _ = Describe("LifecycleHandler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stored.Labels).To(HaveKeyWithValue("keep", "me"))
 		Expect(stored.Annotations).NotTo(HaveKey(annotations.AnnUSBClaimSpecHash))
+	})
+
+	DescribeTable("should add the heritage label to the templates it keeps",
+		func(templateName string) {
+			usbDevice := &v1alpha2.USBDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr", Namespace: "default", UID: "usb-uid-1"},
+				Status:     v1alpha2.USBDeviceStatus{Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"}},
+			}
+
+			nodeUSBDevice := &v1alpha2.NodeUSBDevice{
+				ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr"},
+				Status: v1alpha2.NodeUSBDeviceStatus{
+					Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"},
+					NodeName:   "node-1",
+					Conditions: []metav1.Condition{{Type: string(nodeusbdevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodeusbdevicecondition.Ready), Message: "Node status"}},
+				},
+			}
+
+			template := &resourcev1.ResourceClaimTemplate{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      templateName,
+					UID:       "template-uid-1",
+					Namespace: "default",
+					// The controller made it: the device controls it.
+					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(usbDevice, v1alpha2.SchemeGroupVersion.WithKind(v1alpha2.USBDeviceKind))},
+				},
+				Spec: buildResourceClaimTemplateSpec(usbDevice),
+			}
+
+			vmObj, vmField, vmExtractValue := indexer.IndexVMByUSBDevice()
+			vmNodeObj, vmNodeField, vmNodeExtractValue := indexer.IndexVMByNode()
+			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usbDevice, nodeUSBDevice, template).WithIndex(vmObj, vmField, vmExtractValue).WithIndex(vmNodeObj, vmNodeField, vmNodeExtractValue).Build()
+
+			res := reconciler.NewResource(
+				types.NamespacedName{Name: usbDevice.Name, Namespace: usbDevice.Namespace},
+				cl,
+				func() *v1alpha2.USBDevice { return &v1alpha2.USBDevice{} },
+				func(obj *v1alpha2.USBDevice) v1alpha2.USBDeviceStatus { return obj.Status },
+			)
+			Expect(res.Fetch(ctx)).To(Succeed())
+
+			st := state.New(cl, res)
+			h := NewLifecycleHandler(cl)
+			_, err := h.Handle(ctx, st)
+			Expect(err).NotTo(HaveOccurred())
+
+			stored := &resourcev1.ResourceClaimTemplate{}
+			Expect(cl.Get(ctx, types.NamespacedName{Name: templateName, Namespace: "default"}, stored)).To(Succeed())
+			Expect(stored.Labels).To(HaveKeyWithValue(annotations.HeritageLabel, annotations.HeritageValue))
+			Expect(metav1.IsControlledBy(stored, usbDevice)).To(BeTrue())
+			Expect(stored.UID).To(Equal(types.UID("template-uid-1")))
+		},
+		Entry("template with the d8v- prefix", ResourceClaimTemplateName("usb-device-cr")),
+		// Virtual machines that started before the d8v- prefix migrate through it.
+		Entry("template with the old name", deviceclaim.LegacyTemplateName("usb-device-cr")),
+	)
+
+	It("should delete a template with the old name that the device does not control", func() {
+		usbDevice := &v1alpha2.USBDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr", Namespace: "default", UID: "usb-uid-1"},
+			Status:     v1alpha2.USBDeviceStatus{Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"}},
+		}
+
+		nodeUSBDevice := &v1alpha2.NodeUSBDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr"},
+			Status: v1alpha2.NodeUSBDeviceStatus{
+				Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"},
+				NodeName:   "node-1",
+				Conditions: []metav1.Condition{{Type: string(nodeusbdevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodeusbdevicecondition.Ready), Message: "Node status"}},
+			},
+		}
+
+		// Someone else made it with the old name of the device template.
+		template := &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: deviceclaim.LegacyTemplateName("usb-device-cr"), Namespace: "default"},
+			Spec:       buildResourceClaimTemplateSpec(usbDevice),
+		}
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByUSBDevice()
+		vmNodeObj, vmNodeField, vmNodeExtractValue := indexer.IndexVMByNode()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usbDevice, nodeUSBDevice, template).WithIndex(vmObj, vmField, vmExtractValue).WithIndex(vmNodeObj, vmNodeField, vmNodeExtractValue).Build()
+
+		res := reconciler.NewResource(
+			types.NamespacedName{Name: usbDevice.Name, Namespace: usbDevice.Namespace},
+			cl,
+			func() *v1alpha2.USBDevice { return &v1alpha2.USBDevice{} },
+			func(obj *v1alpha2.USBDevice) v1alpha2.USBDeviceStatus { return obj.Status },
+		)
+		Expect(res.Fetch(ctx)).To(Succeed())
+
+		st := state.New(cl, res)
+		h := NewLifecycleHandler(cl)
+		_, err := h.Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		err = cl.Get(ctx, types.NamespacedName{Name: deviceclaim.LegacyTemplateName("usb-device-cr"), Namespace: "default"}, &resourcev1.ResourceClaimTemplate{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		stored := &resourcev1.ResourceClaimTemplate{}
+		Expect(cl.Get(ctx, types.NamespacedName{Name: ResourceClaimTemplateName("usb-device-cr"), Namespace: "default"}, stored)).To(Succeed())
+		Expect(metav1.IsControlledBy(stored, usbDevice)).To(BeTrue())
+	})
+
+	It("should recreate a template the device does not control", func() {
+		usbDevice := &v1alpha2.USBDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr", Namespace: "default", UID: "usb-uid-1"},
+			Status:     v1alpha2.USBDeviceStatus{Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"}},
+		}
+
+		nodeUSBDevice := &v1alpha2.NodeUSBDevice{
+			ObjectMeta: metav1.ObjectMeta{Name: "usb-device-cr"},
+			Status: v1alpha2.NodeUSBDeviceStatus{
+				Attributes: v1alpha2.NodeUSBDeviceAttributes{Name: "usb-name", VendorID: "1234", ProductID: "5678"},
+				NodeName:   "node-1",
+				Conditions: []metav1.Condition{{Type: string(nodeusbdevicecondition.ReadyType), Status: metav1.ConditionTrue, Reason: string(nodeusbdevicecondition.Ready), Message: "Node status"}},
+			},
+		}
+
+		template := &resourcev1.ResourceClaimTemplate{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      ResourceClaimTemplateName("usb-device-cr"),
+				Namespace: "default",
+				Labels:    map[string]string{"keep": "me"},
+			},
+			Spec: buildResourceClaimTemplateSpec(usbDevice),
+		}
+
+		vmObj, vmField, vmExtractValue := indexer.IndexVMByUSBDevice()
+		vmNodeObj, vmNodeField, vmNodeExtractValue := indexer.IndexVMByNode()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(usbDevice, nodeUSBDevice, template).WithIndex(vmObj, vmField, vmExtractValue).WithIndex(vmNodeObj, vmNodeField, vmNodeExtractValue).Build()
+
+		res := reconciler.NewResource(
+			types.NamespacedName{Name: usbDevice.Name, Namespace: usbDevice.Namespace},
+			cl,
+			func() *v1alpha2.USBDevice { return &v1alpha2.USBDevice{} },
+			func(obj *v1alpha2.USBDevice) v1alpha2.USBDeviceStatus { return obj.Status },
+		)
+		Expect(res.Fetch(ctx)).To(Succeed())
+
+		st := state.New(cl, res)
+		h := NewLifecycleHandler(cl)
+		_, err := h.Handle(ctx, st)
+		Expect(err).NotTo(HaveOccurred())
+
+		stored := &resourcev1.ResourceClaimTemplate{}
+		Expect(cl.Get(ctx, types.NamespacedName{Name: ResourceClaimTemplateName("usb-device-cr"), Namespace: "default"}, stored)).To(Succeed())
+		Expect(metav1.IsControlledBy(stored, usbDevice)).To(BeTrue())
+		Expect(stored.Labels).NotTo(HaveKey("keep"))
+		Expect(stored.Labels).To(HaveKeyWithValue(annotations.HeritageLabel, annotations.HeritageValue))
 	})
 
 	It("should not recreate ResourceClaimTemplate when spec hash matches", func() {
