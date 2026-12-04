@@ -112,10 +112,12 @@ var _ = Describe("PeeringMigrationRecovery", label.EE(), Serial, Label(label.SIG
 			if op.Status.Phase == v1alpha2.VMOPPhaseCompleted {
 				h.AssertMigrationCleanup(h.Source, h.Target)
 				h.AssertGuest(h.Target, address)
+				h.AssertPhases(op, v1alpha2.VMOPPhaseCompleted)
 				h.AssertTerminal(op, v1alpha2.VMOPPhaseCompleted)
 			} else {
 				h.AssertRollbackCleanup(address)
 				h.AssertSource(saved)
+				h.AssertPhases(op, v1alpha2.VMOPPhaseFailed)
 				h.AssertTerminal(op, v1alpha2.VMOPPhaseFailed)
 				h.MigrateAndVerify(address)
 			}

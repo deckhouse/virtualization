@@ -71,6 +71,8 @@ type PeerMigration struct {
 	VM                     *v1alpha2.VirtualMachine
 	Disk                   *v1alpha2.VirtualDisk
 	bootID, serial, marker string
+	histories              map[types.NamespacedName]*migrationHistory
+	receiverHistory        *phaseHistory
 }
 
 type PeerRuntime struct {
@@ -86,7 +88,7 @@ func NewPeerMigration() *PeerMigration {
 	ctx, cancel := context.WithCancel(context.Background())
 	DeferCleanup(cancel)
 
-	h := &PeerMigration{Context: ctx, Source: framework.NewFramework("peering-src"), Target: framework.NewFramework("peering-dst")}
+	h := &PeerMigration{Context: ctx, Source: framework.NewFramework("peering-src"), Target: framework.NewFramework("peering-dst"), histories: map[types.NamespacedName]*migrationHistory{}}
 	DeferCleanup(h.Source.After)
 	h.Source.Before()
 	DeferCleanup(h.Target.After)
@@ -150,6 +152,7 @@ func (h *PeerMigration) Create(from *framework.Framework, op *v1alpha2.VirtualMa
 		from.ExpectFailure(op)
 	}
 
+	h.recordPhases(from, op)
 	Expect(from.CreateWithDeferredDeletion(h.Context, op)).To(Succeed(), "create peer migration %s/%s", op.Namespace, op.Name)
 }
 
@@ -317,6 +320,7 @@ func (h *PeerMigration) CancelAndVerify(op *v1alpha2.VirtualMachineOperation, ad
 	}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "cancelled VMOP is removed")
 	h.AssertRollbackCleanup(address)
 	h.AssertSource(runtime)
+	h.AssertPhases(op, v1alpha2.VMOPPhaseTerminating)
 }
 
 func (h *PeerMigration) RenewAddress(from *framework.Framework) {
@@ -417,6 +421,7 @@ func (h *PeerMigration) MigrateAndVerify(address *v1alpha2.VirtualMachineIPAddre
 	h.WaitPhase(op, v1alpha2.VMOPPhaseCompleted, framework.MaxTimeout)
 	h.AssertMigrationCleanup(h.Source, h.Target)
 	h.AssertGuest(h.Target, address)
+	h.AssertPhases(op, v1alpha2.VMOPPhaseCompleted)
 	h.AssertTerminal(op, v1alpha2.VMOPPhaseCompleted)
 }
 

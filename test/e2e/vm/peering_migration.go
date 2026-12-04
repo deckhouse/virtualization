@@ -70,6 +70,8 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.WaitPhase(returning, v1alpha2.VMOPPhaseCompleted, framework.MaxTimeout)
 		h.AssertMigrationCleanup(h.Target, h.Source)
 		h.AssertGuest(h.Source, returnAddress)
+		h.AssertPhases(outbound, v1alpha2.VMOPPhaseCompleted)
+		h.AssertPhases(returning, v1alpha2.VMOPPhaseCompleted)
 		h.AssertTerminal(returning, v1alpha2.VMOPPhaseCompleted)
 		h.AssertTerminal(outbound, v1alpha2.VMOPPhaseCompleted)
 	})
@@ -94,6 +96,8 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.Create(h.Target, returning, false)
 		h.WaitPhase(returning, v1alpha2.VMOPPhaseCompleted, framework.MaxTimeout)
 		h.AssertGuest(h.Source, returnAddress)
+		h.AssertPhases(outbound, v1alpha2.VMOPPhaseCompleted)
+		h.AssertPhases(returning, v1alpha2.VMOPPhaseCompleted)
 		h.AssertTerminal(outbound, v1alpha2.VMOPPhaseCompleted)
 
 		By("Change the returned VM policy to AlwaysOnUnlessStoppedManually")
@@ -184,6 +188,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 			Expect(completed.Message).To(ContainSubstring(quota.Name))
 			h.AssertRollbackCleanup(address)
 			h.AssertSource(saved)
+			h.AssertPhases(op, v1alpha2.VMOPPhaseFailed)
 			h.AssertTerminal(op, v1alpha2.VMOPPhaseFailed)
 		}
 
@@ -203,11 +208,14 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		op := h.Operation(h.Source, address)
 		h.Create(h.Source, op, true)
 
+		var held *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+
 		if kind == "VirtualMachine" {
 			h.WaitCopying(op)
 			Expect(h.Target.GenericClient().Delete(h.Context, target)).To(Succeed())
 		} else {
 			h.WaitPreparing(op)
+			held = h.HoldReceiverCleanup()
 
 			var pod *corev1.Pod
 
@@ -227,8 +235,19 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 			Expect(completed.Message).To(ContainSubstring("deleted"))
 		}
 
+		if held != nil {
+			h.AssertFailedKeepsSourceLocked(op, held)
+			h.ReleaseReceiverCleanup(held)
+		}
+
 		h.AssertRollbackCleanup(address)
 		h.AssertSource(saved)
+
+		if held != nil {
+			h.AssertReceiverNotRecreated(held)
+		}
+
+		h.AssertPhases(op, v1alpha2.VMOPPhaseFailed)
 		h.MigrateAndVerify(address)
 	}, Entry("the receiving VirtualMachine", "VirtualMachine"), Entry("the receiving launcher pod", "Pod"))
 
@@ -276,6 +295,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 
 		h.AssertSource(saved)
 		h.AssertRollbackCleanup(address)
+		h.AssertPhases(op, v1alpha2.VMOPPhaseFailed)
 		h.MigrateAndVerify(address)
 	}, Entry("a VM name conflict", "VirtualMachine"), Entry("a missing cloud-init Secret", "Secret"))
 
@@ -343,6 +363,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.WaitPhase(op, v1alpha2.VMOPPhaseCompleted, framework.MaxTimeout)
 		h.AssertMigrationCleanup(h.Source, h.Target)
 		h.AssertGuest(h.Target, address)
+		h.AssertPhases(op, v1alpha2.VMOPPhaseCompleted)
 		h.AssertTerminal(op, v1alpha2.VMOPPhaseCompleted)
 	})
 	It("admits a request to receive from a peer cluster through the restricted access policy", func() {
