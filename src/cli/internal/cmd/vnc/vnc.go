@@ -184,6 +184,11 @@ func (o *VNC) Run(cmd *cobra.Command, args []string) error {
 
 			err = connectFunc(cmd.Context(), ln, client, cmd, namespace, vmName)
 			if err != nil {
+				// The user stopped the command: exit without the retry delay.
+				if cmd.Context().Err() != nil {
+					return nil
+				}
+
 				if strings.Contains(err.Error(), "not found") {
 					return err
 				}
@@ -201,7 +206,11 @@ func (o *VNC) Run(cmd *cobra.Command, args []string) error {
 					cmd.Printf("%s\n", err)
 				}
 
-				time.Sleep(time.Second)
+				select {
+				case <-cmd.Context().Done():
+					return nil
+				case <-time.After(time.Second):
+				}
 			} else {
 				return err
 			}

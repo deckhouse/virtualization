@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,6 +47,31 @@ func newFakeClient() *fakeClient {
 		Clientset:                       k8sfake.NewSimpleClientset(),
 		VirtualizationV1alpha2Interface: virtualizationfake.NewSimpleClientset().VirtualizationV1alpha2(),
 	}
+}
+
+// syncBuffer is the output of a command that Run writes in another goroutine
+// while the test reads it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return bytes.Clone(b.buf.Bytes())
+}
+
+func (b *syncBuffer) String() string {
+	return string(b.Bytes())
 }
 
 func TestVNC(t *testing.T) {
@@ -145,7 +171,7 @@ var _ = Describe("VNC", func() {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			cmd := &cobra.Command{}
-			stdout := &bytes.Buffer{}
+			stdout := &syncBuffer{}
 			cmd.SetOut(stdout)
 			cmd.SetErr(stdout)
 			cmd.SetContext(ctx)
@@ -178,7 +204,48 @@ var _ = Describe("VNC", func() {
 
 			cancel()
 			Eventually(connectDone).Should(BeClosed())
-			Eventually(runDone).Should(Receive())
+			// Well below the one-second retry delay: Run exits on cancel at once.
+			Eventually(runDone, 300*time.Millisecond).Should(Receive(BeNil()))
+		})
+
+		It("exits during the retry delay when the context is canceled", func() {
+			proxyOnly = true
+			customPort = 0
+			listenAddress = "127.0.0.1"
+
+			clientAndNamespaceFromContext = func(context.Context) (kubeclient.Client, string, bool, error) {
+				return newFakeClient(), "default", false, nil
+			}
+
+			failed := make(chan struct{})
+
+			var connectCalls int
+
+			connectFunc = func(context.Context, *net.TCPListener, kubeclient.Client, *cobra.Command, string, string) error {
+				connectCalls++
+				if connectCalls == 1 {
+					close(failed)
+				}
+
+				return errors.New("temporary error")
+			}
+
+			ctx, cancel := context.WithCancel(context.Background())
+			cmd := &cobra.Command{}
+			stdout := &syncBuffer{}
+			cmd.SetOut(stdout)
+			cmd.SetErr(stdout)
+			cmd.SetContext(ctx)
+
+			runDone := make(chan error, 1)
+
+			go func() { runDone <- (&VNC{}).Run(cmd, []string{"test-vm"}) }()
+
+			Eventually(failed).Should(BeClosed())
+			cancel()
+
+			Eventually(runDone, 300*time.Millisecond).Should(Receive(BeNil()))
+			Expect(connectCalls).To(Equal(1))
 		})
 	})
 })
