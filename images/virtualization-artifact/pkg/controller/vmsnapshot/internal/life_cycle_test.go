@@ -749,6 +749,18 @@ var _ = Describe("LifeCycle handler", func() {
 			Expect(err).To(BeNil())
 			Expect(unfreezer.calls).To(Equal(1))
 		})
+
+		It("unfreezes the guest when a failed snapshot is deleted", func() {
+			vmSnapshot.Status.Phase = v1alpha2.VirtualMachineSnapshotPhaseFailed
+			vmSnapshot.DeletionTimestamp = ptr.To(metav1.Now())
+			vmSnapshot.Finalizers = []string{v1alpha2.FinalizerVMSnapshotProtection}
+			h := newHandler()
+
+			_, err := h.Handle(testContext(), vmSnapshot)
+			Expect(err).To(BeNil())
+			Expect(vmSnapshot.Status.Phase).To(Equal(v1alpha2.VirtualMachineSnapshotPhaseTerminating))
+			Expect(unfreezer.calls).To(Equal(1))
+		})
 	})
 
 	Context("fill status resources", func() {

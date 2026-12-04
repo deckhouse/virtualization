@@ -522,14 +522,16 @@ func (h LifeCycleHandler) setWaitingForVerdict(cb *conditions.ConditionBuilder, 
 		Message("The virtual disk snapshots have been taken; the snapshot is being finalized.")
 }
 
-// releaseOnDeletion ends the access of a deleted snapshot. A snapshot in progress without a claim was
-// started before the module update, and the guest it may have left frozen is unfrozen.
+// releaseOnDeletion ends the access of a deleted snapshot. A snapshot in progress or failed without a claim
+// was started before the module update, and the guest it may have left frozen is unfrozen.
 func (h LifeCycleHandler) releaseOnDeletion(ctx context.Context, vmSnapshot *v1alpha2.VirtualMachineSnapshot, vm *v1alpha2.VirtualMachine, claim *coordinationv1alpha1.VirtualMachineAccessClaim) error {
 	if claim != nil {
 		return accessclaim.Release(ctx, h.client, claim)
 	}
 
-	if vmSnapshot.Status.Phase != v1alpha2.VirtualMachineSnapshotPhaseInProgress {
+	switch vmSnapshot.Status.Phase {
+	case v1alpha2.VirtualMachineSnapshotPhaseInProgress, v1alpha2.VirtualMachineSnapshotPhaseFailed:
+	default:
 		return nil
 	}
 
