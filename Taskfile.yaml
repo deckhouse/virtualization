@@ -282,26 +282,44 @@ tasks:
           virtualization-artifact)
             (cd images/virtualization-artifact && go install tool)
             task controller:dev:gogenerate
-            folder=images/virtualization-artifact
+            folders=(images/virtualization-artifact)
             ;;
           vm-route-forge)
             # bpf2go needs clang, llvm-strip and the libbpf headers.
             (cd images/vm-route-forge && go generate ./...)
-            folder=images/vm-route-forge
+            folders=(images/vm-route-forge)
             ;;
           api)
-            # `task generate` is defined in api/Taskfile.dist.yaml.
-            (cd api && go install tool && task generate)
-            folder=api
+            # Validation task compares CRDs by content. (There is lint:yaml task to check YAML format)
+            command -v yq >/dev/null || { echo "[ERROR] yq not found."; exit 1; }
+            (cd api && go install tool && ./scripts/update-codegen.sh all)
+            folders=(api images/virtualization-artifact/pkg/apiserver/api/generated/openapi)
+            failed=0
+            for crd in $(git diff --name-only -- crds); do
+              if ! diff -q <(git show "HEAD:$crd" | yq -o json 'sort_keys(..)') \
+                <(yq -o json 'sort_keys(..)' "$crd") >/dev/null; then
+                echo "[ERROR] $crd differs from the API types."
+                failed=1
+              fi
+            done
+            new_crds="$(git ls-files --others --exclude-standard -- crds)"
+            if [ -n "$new_crds" ]; then
+              echo "[ERROR] CRDs that are not in git:"; echo "$new_crds"
+              failed=1
+            fi
+            if [ "$failed" -ne 0 ]; then
+              echo "[ERROR] Run 'task generate' in api and commit the result."
+              exit 1
+            fi
             ;;
           *)
             echo "Unknown COMPONENT: {{.COMPONENT}}"; exit 1 ;;
         esac
-        if ! git diff --exit-code -- "$folder"; then
+        if ! git diff --exit-code -- "${folders[@]}"; then
           echo "[ERROR] Generated files out of date: run 'task validation:gens COMPONENT={{.COMPONENT}}' and commit the diff."
           exit 1
         fi
-        echo "OK: $folder"
+        echo "OK: ${folders[*]}"
 
   test:scripts:js:
     desc: "Run the tests of the JS scripts of the pipeline"
