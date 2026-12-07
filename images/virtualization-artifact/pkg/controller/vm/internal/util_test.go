@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
 
@@ -87,6 +88,60 @@ var _ = Describe("vmStartupMessage", func() {
 	It("falls back for an unknown cause", func() {
 		Expect(vmStartupMessage(kvvmStatus(""))).To(Equal("The virtual machine failed to start."))
 	})
+
+	const (
+		quotaAdvice       = " Free resources in the namespace or ask the administrator to raise the quota."
+		podCreationFailed = "Cannot start the virtual machine: creating its instance failed."
+	)
+
+	refusedBy := func(details string) *virtv1.VirtualMachine {
+		return kvvmSynchronized(failedCreatePodReason,
+			`failed to create virtual machine pod: pods "d8v-vm-a-x7k2p" is forbidden: exceeded quota: `+details)
+	}
+
+	It("names the quota and the free memory when the quota refuses the pod", func() {
+		Expect(vmStartupMessage(refusedBy("q, requested: requests.memory=8500Mi, used: requests.memory=458971152400, limited: requests.memory=430Gi"))).
+			To(Equal(`Cannot start the virtual machine because ResourceQuota "q" has insufficient requests.memory: required 8500Mi, available 2.5Gi.` + quotaAdvice))
+	})
+
+	It("lists every resource the quota lacks", func() {
+		Expect(vmStartupMessage(refusedBy("q, requested: requests.cpu=2,requests.memory=8Gi, used: requests.cpu=7500m,requests.memory=7Gi, limited: requests.cpu=8,requests.memory=10Gi"))).
+			To(Equal(`Cannot start the virtual machine because ResourceQuota "q" has insufficient requests.cpu: required 2, available 500m, requests.memory: required 8Gi, available 3Gi.` + quotaAdvice))
+	})
+
+	It("reports nothing free when usage is above a lowered limit", func() {
+		Expect(vmStartupMessage(refusedBy("q, requested: requests.memory=1Gi, used: requests.memory=12Gi, limited: requests.memory=10Gi"))).
+			To(Equal(`Cannot start the virtual machine because ResourceQuota "q" has insufficient requests.memory: required 1Gi, available 0.` + quotaAdvice))
+	})
+
+	It("keeps the generic message for a refusal other than a quota", func() {
+		Expect(vmStartupMessage(kvvmSynchronized(failedCreatePodReason, `failed to create virtual machine pod: pods "p" is forbidden: violates PodSecurity "restricted:latest"`))).
+			To(Equal(podCreationFailed))
+	})
+
+	It("keeps the generic message when a quota value cannot be read", func() {
+		Expect(vmStartupMessage(refusedBy("q, requested: requests.memory=lots, used: requests.memory=0, limited: requests.memory=1Gi"))).
+			To(Equal(podCreationFailed))
+		Expect(vmStartupMessage(refusedBy("q, requested: requests.memory=1Gi, used: requests.cpu=0, limited: requests.memory=1Gi"))).
+			To(Equal(podCreationFailed))
+	})
+
+	It("keeps the generic message without a refusal text", func() {
+		Expect(vmStartupMessage(kvvmSynchronized(failedCreatePodReason, ""))).To(Equal(podCreationFailed))
+	})
+})
+
+var _ = Describe("roundDownQuantity", func() {
+	DescribeTable("prints a quantity a person can read without overstating it",
+		func(value, expected string) {
+			Expect(roundDownQuantity(resource.MustParse(value))).To(Equal(expected))
+		},
+		Entry("exact binary unit", "3Gi", "3Gi"),
+		Entry("binary value rounded down to a tenth", "2611Mi", "2.5Gi"),
+		Entry("half a unit", "1536Ki", "1.5Mi"),
+		Entry("decimal value as is", "2737831920", "2737831920"),
+		Entry("CPU as is", "500m", "500m"),
+	)
 })
 
 var _ = Describe("getPhase", func() {

@@ -23,10 +23,12 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common"
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/service"
@@ -321,6 +323,10 @@ func vmStartupMessage(kvvm *virtv1.VirtualMachine) string {
 	}
 
 	if synchronized != nil && synchronized.Reason == failedCreatePodReason {
+		if msg := quotaExceededStartupMessage(synchronized.Message); msg != "" {
+			return msg
+		}
+
 		return "Cannot start the virtual machine: creating its instance failed."
 	}
 
@@ -329,6 +335,110 @@ func vmStartupMessage(kvvm *virtv1.VirtualMachine) string {
 	}
 
 	return "The virtual machine failed to start."
+}
+
+// quotaExceededStartupMessage explains a ResourceQuota refusal of the virtual machine pod, or returns ""
+// when the refusal is not a quota one or any of its values cannot be read.
+func quotaExceededStartupMessage(refusal string) string {
+	quota := common.ParseQuotaExceeded(refusal)
+	if quota == nil {
+		return ""
+	}
+
+	requested, okRequested := parseQuotaResources(quota.Requested)
+	used, okUsed := parseQuotaResources(quota.Used)
+
+	limited, okLimited := parseQuotaResources(quota.Limited)
+	if !okRequested || !okUsed || !okLimited {
+		return ""
+	}
+
+	shortages := make([]string, 0, len(requested))
+	for _, r := range requested {
+		u, hasUsed := used.get(r.name)
+
+		l, hasLimited := limited.get(r.name)
+		if !hasUsed || !hasLimited {
+			return ""
+		}
+
+		available := l.DeepCopy()
+		available.Sub(u)
+
+		if available.Sign() < 0 {
+			available.Set(0)
+		}
+
+		shortages = append(shortages, fmt.Sprintf("%s: required %s, available %s", r.name, r.value.String(), roundDownQuantity(available)))
+	}
+
+	return fmt.Sprintf("Cannot start the virtual machine because ResourceQuota %q has insufficient %s. Free resources in the namespace or ask the administrator to raise the quota.",
+		quota.Name, strings.Join(shortages, ", "))
+}
+
+type quotaResource struct {
+	name  string
+	value resource.Quantity
+}
+
+// parseQuotaResources reads the "requests.cpu=2,requests.memory=8Gi" list of a quota refusal in its order.
+func parseQuotaResources(list string) (quotaResourceList, bool) {
+	var resources quotaResourceList
+
+	for _, item := range strings.Split(list, ",") {
+		name, value, found := strings.Cut(strings.TrimSpace(item), "=")
+		if !found || name == "" {
+			return nil, false
+		}
+
+		q, err := resource.ParseQuantity(value)
+		if err != nil {
+			return nil, false
+		}
+
+		resources = append(resources, quotaResource{name: name, value: q})
+	}
+
+	return resources, len(resources) > 0
+}
+
+type quotaResourceList []quotaResource
+
+func (l quotaResourceList) get(name string) (resource.Quantity, bool) {
+	for _, r := range l {
+		if r.name == name {
+			return r.value, true
+		}
+	}
+
+	return resource.Quantity{}, false
+}
+
+// roundDownQuantity prints a binary quantity with one decimal in its largest unit, rounded down so the
+// free amount is never overstated: 2737831920 bytes become 2.5Gi.
+func roundDownQuantity(q resource.Quantity) string {
+	if q.Format != resource.BinarySI {
+		return q.String()
+	}
+
+	value := q.Value()
+
+	units := []string{"Pi", "Ti", "Gi", "Mi", "Ki"}
+	for i, unit := range units {
+		size := int64(1) << (10 * (len(units) - i))
+		if value < size {
+			continue
+		}
+
+		whole, tenth := value/size, value%size*10/size
+		if tenth == 0 {
+			return fmt.Sprintf("%d%s", whole, unit)
+		}
+
+		return fmt.Sprintf("%d.%d%s", whole, tenth, unit)
+	}
+
+	return q.String()
 }
 
 // vmStartupDetail returns the raw internal detail for logs and events.
