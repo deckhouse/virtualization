@@ -104,7 +104,7 @@ func NewEventHandler(
 			}
 
 			if err := eventLogger.Fill(); err != nil {
-				log.Debug("fail to fill event: %w", err)
+				log.Debug("fail to fill event", log.Err(err))
 				return err
 			}
 
@@ -113,7 +113,7 @@ func NewEventHandler(
 			}
 
 			if err := eventLogger.Log(); err != nil {
-				log.Debug("fail to log event: %w", err)
+				log.Debug("fail to log event", log.Err(err))
 				return err
 			}
 

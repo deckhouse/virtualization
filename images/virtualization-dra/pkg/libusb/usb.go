@@ -192,7 +192,7 @@ func parseSysUeventFile(path string, device *USBDevice) error {
 
 		values := strings.Split(line, "=")
 		if len(values) != 2 {
-			slog.Info("Skipping %s due not being key=value", slog.String("line", line))
+			slog.Info("Skipping uevent line, not key=value", slog.String("line", line))
 			continue
 		}
 
@@ -423,7 +423,7 @@ func parseSysUeventInterfaces(path string, device *USBDevice) error {
 
 			values := strings.Split(line, "=")
 			if len(values) != 2 {
-				slog.Info("Skipping %s due not being key=value", slog.String("line", line))
+				slog.Info("Skipping uevent line, not key=value", slog.String("line", line))
 				continue
 			}
 
