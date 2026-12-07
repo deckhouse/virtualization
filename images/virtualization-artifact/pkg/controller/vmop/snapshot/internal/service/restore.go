@@ -98,6 +98,7 @@ func (o RestoreOperation) Execute(ctx context.Context) (reconcile.Result, error)
 
 	result, err := steptaker.NewStepTakers(
 		step.NewVMSnapshotReadyStep(o.client),
+		step.NewVMNameMatchStep(o.client),
 		step.NewEnterMaintenanceStep(o.client, o.recorder),
 		step.NewProcessRestoreStep(o.client, o.recorder),
 		step.NewWaitingDisksStep(o.client, o.recorder),
