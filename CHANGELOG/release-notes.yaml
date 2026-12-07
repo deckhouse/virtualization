@@ -1,5 +1,5 @@
 - version: v1.13.1
-  date: "2026-12-07"
+  date: "2026-12-08"
   highlights:
     - en: Virtual machines (VMs) that were running on AMD nodes before the upgrade to 1.13 can be live migrated without a restart. The release also fixes the start of VMs with PCI passthrough and moving VMs to another site, and patches vulnerabilities.
       ru: Виртуальные машины (ВМ), которые работали на узлах AMD до обновления на 1.13, можно мигрировать вживую без перезапуска. В релизе также исправлены запуск ВМ с пробросом PCI-устройства и перенос ВМ на другую площадку, устранены уязвимости.
