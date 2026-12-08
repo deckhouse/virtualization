@@ -24,6 +24,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -113,7 +114,13 @@ func (h *FirmwareHandler) isVirtControllerUpToDate(ctx context.Context) (ready b
 		return false, err
 	}
 
-	if deploy.Status.ReadyReplicas != deploy.Status.Replicas {
+	replicas := ptr.Deref(deploy.Spec.Replicas, 1)
+	if replicas == 0 ||
+		deploy.Status.ObservedGeneration < deploy.Generation ||
+		deploy.Status.UpdatedReplicas != replicas ||
+		deploy.Status.Replicas != replicas ||
+		deploy.Status.ReadyReplicas != replicas ||
+		deploy.Status.AvailableReplicas != replicas {
 		return false, nil
 	}
 

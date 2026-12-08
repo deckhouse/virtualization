@@ -90,16 +90,19 @@ var _ = Describe("TestFirmwareHandler", func() {
 	}
 
 	newVirtController := func(ready bool, launcherImage string) *appsv1.Deployment {
+		replicas := int32(1)
 		deploy := &appsv1.Deployment{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: "apps/v1",
 				Kind:       "Deployment",
 			},
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      virtControllerName,
-				Namespace: virtControllerNamespace,
+				Name:       virtControllerName,
+				Namespace:  virtControllerNamespace,
+				Generation: 2,
 			},
 			Spec: appsv1.DeploymentSpec{
+				Replicas: &replicas,
 				Template: corev1.PodTemplateSpec{
 					Spec: corev1.PodSpec{
 						Containers: []corev1.Container{
@@ -113,9 +116,13 @@ var _ = Describe("TestFirmwareHandler", func() {
 			},
 		}
 
-		deploy.Status.Replicas = 1
+		deploy.Status.ObservedGeneration = deploy.Generation
+		deploy.Status.Replicas = replicas
+		deploy.Status.UpdatedReplicas = replicas
+
 		if ready {
-			deploy.Status.ReadyReplicas = 1
+			deploy.Status.ReadyReplicas = replicas
+			deploy.Status.AvailableReplicas = replicas
 		}
 
 		return deploy
@@ -241,6 +248,49 @@ var _ = Describe("TestFirmwareHandler", func() {
 			}}), false),
 		)
 	})
+
+	DescribeTable("wait for the Deployment rollout before firmware migration",
+		func(change func(*appsv1.Deployment)) {
+			vm := newVMNeedMigrate()
+			deploy := newVirtController(true, firmwareImage)
+			change(deploy)
+			fakeClient = setupFirmwareEnvironment(vm, deploy)
+			migrationCalled := false
+			h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
+				onceMigrate: func(context.Context, *v1alpha2.VirtualMachine, string, string) (bool, error) {
+					migrationCalled = true
+					return true, nil
+				},
+			}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+
+			result, err := h.Handle(ctx, vm)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(migrationCalled).To(BeFalse(), "An old controller can render an old launcher while the Deployment rolls out")
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0), "Firmware migration must retry after the controller rollout")
+		},
+		Entry("the new template generation is not observed", func(deploy *appsv1.Deployment) {
+			deploy.Status.ObservedGeneration = deploy.Generation - 1
+		}),
+		Entry("only the old controller replica is ready", func(deploy *appsv1.Deployment) {
+			deploy.Status.UpdatedReplicas = 0
+		}),
+		Entry("old and replacement replicas are both ready", func(deploy *appsv1.Deployment) {
+			deploy.Status.Replicas = 2
+			deploy.Status.ReadyReplicas = 2
+			deploy.Status.AvailableReplicas = 2
+		}),
+		Entry("the replacement replica is not available", func(deploy *appsv1.Deployment) {
+			deploy.Status.AvailableReplicas = 0
+		}),
+		Entry("the controller is scaled to zero", func(deploy *appsv1.Deployment) {
+			replicas := int32(0)
+			deploy.Spec.Replicas = &replicas
+			deploy.Status.Replicas = 0
+			deploy.Status.ReadyReplicas = 0
+			deploy.Status.UpdatedReplicas = 0
+			deploy.Status.AvailableReplicas = 0
+		}),
+	)
 
 	Describe("isVirtControllerUpToDate", func() {
 		It("should return error when deployment is not found", func() {
