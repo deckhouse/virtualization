@@ -12,9 +12,12 @@
       # machine is moving, nothing is wrong however long a live migration takes. Fifteen minutes
       # cover the backoff between failed evacuation attempts, which reaches five minutes at its cap,
       # and the default ten minute drain timeout of node-manager, after which nobody asks the
-      # machine to leave again.
+      # machine to leave again. Every replica of virtualization-controller exports the metric, so
+      # the series are reduced to one per machine before the alert is raised.
       expr: |
-        d8_virtualization_virtualmachine_eviction_required{reason=~"EvictionRequired|RestartRequired"} == 1
+        max by (namespace, name, uid, node, reason) (
+          d8_virtualization_virtualmachine_eviction_required{reason=~"EvictionRequired|RestartRequired"}
+        ) == 1
         unless on (namespace, name)
         (
           d8_virtualization_virtualmachine_status_phase{phase="Migrating"} == 1

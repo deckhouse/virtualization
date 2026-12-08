@@ -371,9 +371,8 @@ tasks:
   validation:alert-rules:
     desc: "Check alerting rules: PromQL syntax and unit tests"
     cmds:
-      - |
-        cd tools/prometheus-rules
-        ./test-rules.sh
+      - python3 -m unittest discover -s tools/prometheus-rules -p '*_test.py'
+      - python3 tools/prometheus-rules/test_rules.py
 
   dlv:kubevirt:build:
     internal: true

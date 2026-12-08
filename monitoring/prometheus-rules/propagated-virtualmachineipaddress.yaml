@@ -5,9 +5,12 @@
     - alert: D8VirtualizationDeprecatedVMIPExists
       # Aggregated to a single cluster-wide signal: the alert is about the deprecated resource,
       # not about any particular object, so neither the resource labels nor the labels of the
-      # scrape target must become part of its identity.
+      # scrape target must become part of its identity. Every replica of virtualization-controller
+      # exports the same counts, so they are taken once per namespace and phase before the sum.
       expr: |
-        sum(d8_virtualization_deprecated_vmip_count) > 0
+        sum(
+          max by (namespace, phase) (d8_virtualization_deprecated_vmip_count)
+        ) > 0
       labels:
         severity_level: "9"
         tier: cluster

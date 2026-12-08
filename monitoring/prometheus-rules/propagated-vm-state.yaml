@@ -9,9 +9,13 @@
       # Aggregated on purpose: outdated firmware is a routine consequence of a module update,
       # and a cluster with a thousand virtual machines would otherwise raise a thousand
       # notifications about the same maintenance task.
+      # Every replica of virtualization-controller exports the metric, so a machine is counted
+      # once by its namespace and name.
       expr: |
         count(
-          d8_virtualization_virtualmachine_firmware_up_to_date == 0
+          max by (namespace, name) (
+            d8_virtualization_virtualmachine_firmware_up_to_date
+          ) == 0
         )
       labels:
         severity_level: "9"

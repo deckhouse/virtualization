@@ -1,5 +1,5 @@
 # Unit tests for the alerting rules of the virtualization module.
-# Run them with tools/prometheus-rules/test-rules.sh (or: task validation:alert-rules).
+# Run them with tools/prometheus-rules/test_rules.py (or: task validation:alert-rules).
 # Each test asserts both that an alert fires when it should and that it stays
 # silent when it should not - the second half is what keeps the on-call quiet.
 
@@ -357,6 +357,37 @@ tests:
     alert_rule_test:
       - eval_time: 65m
         alertname: D8VirtualizationVirtualMachinesWithOutdatedFirmware
+        exp_alerts: []
+  # Counted per namespace and phase: the alert reports the sum over the cluster.
+  - interval: 1m
+    name: DeprecatedVMIPExists reports the number of remaining resources
+    input_series:
+      - series: d8_virtualization_deprecated_vmip_count{namespace="default", phase="Attached"}
+        values: 2+0x20
+      - series: d8_virtualization_deprecated_vmip_count{namespace="prod", phase="Bound"}
+        values: 1+0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: D8VirtualizationDeprecatedVMIPExists
+        exp_alerts:
+          - exp_labels:
+              severity_level: "9"
+              tier: cluster
+            exp_annotations:
+              description: "The cluster still has `3` VirtualMachineIPAddress resources. The resource is deprecated: the address of the Main network of a virtual machine now comes from an IPAddress resource of the sdn module.\n\nImpact:\n- The existing resources keep working, and the virtual machines that use them are not affected.\n- The resource is deprecated: move the virtual machines off it to IPAddress (sdn) before its support is removed.\n\nThe recommended course of action:\n\n1. List the remaining resources:\n   ```bash\n   d8 k get vmip -A\n   ```\n2. For each virtual machine that uses a VirtualMachineIPAddress, whether named in `.spec.virtualMachineIPAddressName` or created for it automatically, set `ipAddressName` of the `Main` network to the name of that VirtualMachineIPAddress and remove `.spec.virtualMachineIPAddressName` if it is set: an IPAddress resource with this name and address already exists. Restart the virtual machine; its address stays the same.\n3. Delete the VirtualMachineIPAddress resources that no virtual machine uses any more.\n"
+              plk_create_group_if_not_exists__d8_virtualization_virtualmachineipaddress_deprecated: "D8VirtualizationVirtualMachineIPAddressDeprecated,tier=~tier,prometheus=deckhouse,kubernetes=~kubernetes"
+              plk_grouped_by__d8_virtualization_virtualmachineipaddress_deprecated: "D8VirtualizationVirtualMachineIPAddressDeprecated,tier=~tier,prometheus=deckhouse,kubernetes=~kubernetes"
+              plk_markup_format: "markdown"
+              plk_protocol_version: "1"
+              summary: "Deprecated VirtualMachineIPAddress resources are still present in the cluster."
+  - interval: 1m
+    name: DeprecatedVMIPExists stays silent when no resource is left
+    input_series:
+      - series: d8_virtualization_deprecated_vmip_count{namespace="default", phase="Attached"}
+        values: 0+0x20
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: D8VirtualizationDeprecatedVMIPExists
         exp_alerts: []
   # The eviction happened and the machine is still there: whatever was promised is not delivered.
   - interval: 1m
