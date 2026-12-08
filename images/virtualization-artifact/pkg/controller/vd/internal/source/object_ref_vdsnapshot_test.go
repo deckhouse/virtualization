@@ -34,10 +34,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	storagefoundationv1alpha1 "github.com/deckhouse/storage-foundation/api/v1alpha1"
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	ctrlservice "github.com/deckhouse/virtualization-controller/pkg/controller/service"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/supplements"
+	vdsupplements "github.com/deckhouse/virtualization-controller/pkg/controller/vd/internal/supplements"
 	"github.com/deckhouse/virtualization-controller/pkg/eventrecord"
 	"github.com/deckhouse/virtualization-controller/pkg/logger"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
@@ -262,6 +264,87 @@ var _ = Describe("ObjectRef VirtualDiskSnapshot", func() {
 
 			ExpectCondition(vd, metav1.ConditionFalse, vdcondition.Provisioning, true)
 			Expect(vd.Status.Phase).To(Equal(v1alpha2.DiskProvisioning))
+		})
+	})
+
+	Context("VirtualDiskSnapshot is deleted", func() {
+		BeforeEach(func() {
+			Expect(storagefoundationv1alpha1.AddToScheme(scheme)).To(Succeed())
+		})
+
+		It("is not ready before the restore is requested", func() {
+			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			syncer := NewObjectRefVirtualDiskSnapshot(recorder, svc, testVDPVCService(client), client)
+
+			err := syncer.Validate(ctx, vd)
+			Expect(err).To(MatchError(NewVirtualDiskSnapshotNotReadyError(vdSnapshot.Name)))
+		})
+
+		It("stays valid after the restore is requested", func() {
+			vd.Status.SourceUID = ptr.To(vdSnapshot.UID)
+			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			syncer := NewObjectRefVirtualDiskSnapshot(recorder, svc, testVDPVCService(client), client)
+
+			Expect(syncer.Validate(ctx, vd)).To(Succeed())
+		})
+
+		It("waits for the PVC to be Bound", func() {
+			vd.Status.SourceUID = ptr.To(vdSnapshot.UID)
+			pvc.Status.Phase = corev1.ClaimPending
+			sc.VolumeBindingMode = ptr.To(storagev1.VolumeBindingImmediate)
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc, sc).Build()
+
+			syncer := NewObjectRefVirtualDiskSnapshot(recorder, svc, testVDPVCService(client), client)
+
+			res, err := syncer.Sync(ctx, vd)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.IsZero()).To(BeTrue())
+
+			ExpectCondition(vd, metav1.ConditionFalse, vdcondition.Provisioning, true)
+			Expect(vd.Status.Phase).To(Equal(v1alpha2.DiskProvisioning))
+		})
+
+		It("waits for the PVC to be created", func() {
+			vd.Status.SourceUID = ptr.To(vdSnapshot.UID)
+			client := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+			syncer := NewObjectRefVirtualDiskSnapshot(recorder, svc, testVDPVCService(client), client)
+
+			res, err := syncer.Sync(ctx, vd)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.IsZero()).To(BeTrue())
+
+			ExpectCondition(vd, metav1.ConditionFalse, vdcondition.Provisioning, true)
+			Expect(vd.Status.Phase).To(Equal(v1alpha2.DiskProvisioning))
+		})
+
+		It("fails when the requested restore fails", func() {
+			vd.Status.SourceUID = ptr.To(vdSnapshot.UID)
+			vrr := &storagefoundationv1alpha1.VolumeRestoreRequest{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      vdsupplements.NewGenerator(vd).PersistentVolumeClaim().Name,
+					Namespace: vd.Namespace,
+				},
+				Status: storagefoundationv1alpha1.VolumeRestoreRequestStatus{
+					Conditions: []metav1.Condition{{
+						Type:   storagefoundationv1alpha1.ConditionTypeReady,
+						Status: metav1.ConditionFalse,
+						Reason: storagefoundationv1alpha1.ConditionReasonInternalError,
+					}},
+				},
+			}
+			client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(vrr).Build()
+
+			syncer := NewObjectRefVirtualDiskSnapshot(recorder, svc, testVDPVCService(client), client)
+
+			res, err := syncer.Sync(ctx, vd)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(res.IsZero()).To(BeTrue())
+
+			ExpectCondition(vd, metav1.ConditionFalse, vdcondition.ProvisioningFailed, true)
+			Expect(vd.Status.Phase).To(Equal(v1alpha2.DiskFailed))
 		})
 	})
 

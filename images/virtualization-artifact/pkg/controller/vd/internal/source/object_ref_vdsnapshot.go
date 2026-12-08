@@ -84,6 +84,10 @@ func (ds ObjectRefVirtualDiskSnapshot) Validate(ctx context.Context, vd *v1alpha
 		return errors.New("object ref missed for data source")
 	}
 
+	if vd.Status.SourceUID != nil {
+		return nil
+	}
+
 	vdSnapshot, err := object.FetchObject(ctx, types.NamespacedName{
 		Name:      vd.Spec.DataSource.ObjectRef.Name,
 		Namespace: vd.Namespace,

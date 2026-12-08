@@ -91,6 +91,10 @@ func (s CreatePVCFromVDSnapshotStep) Take(ctx context.Context, vd *v1alpha2.Virt
 		return s.failStuckUndersizedRestore(ctx, vd, vdSnapshot)
 	}
 
+	if vdSnapshot == nil && vd.Status.SourceUID != nil {
+		return s.failUnifiedRestore(ctx, vd)
+	}
+
 	s.recorder.Event(
 		vd,
 		corev1.EventTypeNormal,
@@ -319,20 +323,8 @@ func (s CreatePVCFromVDSnapshotStep) takeFromUnifiedSnapshot(ctx context.Context
 		return nil, fmt.Errorf("ensure volume restore request: %w", err)
 	}
 
-	// storage-foundation reports a restore it has given up on through the VolumeRestoreRequest and nowhere
-	// else. Without this the disk would sit in Provisioning "0%" indefinitely, waiting for a PVC nobody is
-	// going to create any more.
-	if failure, err := s.unifiedRestoreFailure(ctx, key); err != nil {
-		return nil, err
-	} else if failure != "" {
-		vd.Status.Phase = v1alpha2.DiskFailed
-		s.cb.
-			Status(metav1.ConditionFalse).
-			Reason(vdcondition.ProvisioningFailed).
-			Message(failure)
-		s.recorder.Event(vd, corev1.EventTypeWarning, v1alpha2.ReasonDataSourceSyncFailed, failure)
-
-		return &reconcile.Result{}, nil
+	if res, err := s.failUnifiedRestore(ctx, vd); res != nil || err != nil {
+		return res, err
 	}
 
 	vd.Status.Phase = v1alpha2.DiskProvisioning
@@ -348,6 +340,22 @@ func (s CreatePVCFromVDSnapshotStep) takeFromUnifiedSnapshot(ctx context.Context
 	return nil, nil
 }
 
+func (s CreatePVCFromVDSnapshotStep) failUnifiedRestore(ctx context.Context, vd *v1alpha2.VirtualDisk) (*reconcile.Result, error) {
+	failure, err := s.unifiedRestoreFailure(ctx, vdsupplements.NewGenerator(vd).PersistentVolumeClaim())
+	if err != nil || failure == "" {
+		return nil, err
+	}
+
+	vd.Status.Phase = v1alpha2.DiskFailed
+	s.cb.
+		Status(metav1.ConditionFalse).
+		Reason(vdcondition.ProvisioningFailed).
+		Message(failure)
+	s.recorder.Event(vd, corev1.EventTypeWarning, v1alpha2.ReasonDataSourceSyncFailed, failure)
+
+	return &reconcile.Result{}, nil
+}
+
 // unifiedRestoreFailure returns a human-readable reason when the VolumeRestoreRequest for key has failed
 // terminally, or "" while it is still in flight.
 //
@@ -356,6 +364,10 @@ func (s CreatePVCFromVDSnapshotStep) takeFromUnifiedSnapshot(ctx context.Context
 // the non-terminal state a retrying CSI driver parks in — so it is the one Ready=False that is not a verdict.
 func (s CreatePVCFromVDSnapshotStep) unifiedRestoreFailure(ctx context.Context, key types.NamespacedName) (string, error) {
 	vrr, err := object.FetchObject(ctx, key, s.client, &storagefoundationv1alpha1.VolumeRestoreRequest{})
+	if meta.IsNoMatchError(err) {
+		return "", nil
+	}
+
 	if err != nil {
 		return "", fmt.Errorf("fetch volume restore request: %w", err)
 	}
