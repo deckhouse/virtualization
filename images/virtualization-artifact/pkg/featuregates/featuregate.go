@@ -113,9 +113,8 @@ var featureSpecs = map[featuregate.Feature]featuregate.FeatureSpec{
 		PreRelease: featuregate.Alpha,
 	},
 	VerticalVirtualMachineAutoscaler: {
-		Default: version.GetEdition() == version.EditionEE &&
-			kubeapi.VerticalPodAutoscalerModuleEnabled() &&
-			kubeapi.VerticalPodAutoscalerV1Available(),
+		Default: verticalVirtualMachineAutoscalerDefault(version.GetEdition(),
+			kubeapi.VerticalPodAutoscalerModuleEnabled, kubeapi.VerticalPodAutoscalerV1Available),
 		LockToDefault: true,
 		PreRelease:    featuregate.Alpha,
 	},
@@ -124,6 +123,11 @@ var featureSpecs = map[featuregate.Feature]featuregate.FeatureSpec{
 		LockToDefault: true,
 		PreRelease:    featuregate.Alpha,
 	},
+}
+
+// verticalVirtualMachineAutoscalerDefault returns whether autoscaler is enabled by default in the cluster.
+func verticalVirtualMachineAutoscalerDefault(edition string, moduleEnabled, apiAvailable func() bool) bool {
+	return edition == version.EditionEE && moduleEnabled() && apiAvailable()
 }
 
 var (

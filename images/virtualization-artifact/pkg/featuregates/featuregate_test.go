@@ -104,3 +104,52 @@ func TestPeeringIsLockedToEdition(t *testing.T) {
 	require.NoError(t, setFromMap(map[string]bool{string(Peering): enabled}))
 	require.Error(t, setFromMap(map[string]bool{string(Peering): !enabled}))
 }
+
+func TestVerticalVirtualMachineAutoscalerDefault(t *testing.T) {
+	tests := []struct {
+		name          string
+		edition       string
+		moduleEnabled bool
+		apiAvailable  bool
+		want          bool
+	}{
+		{name: "EE, module enabled, API available", edition: version.EditionEE, moduleEnabled: true, apiAvailable: true, want: true},
+		{name: "EE, module enabled, API absent", edition: version.EditionEE, moduleEnabled: true, apiAvailable: false},
+		{name: "EE, module disabled, API available", edition: version.EditionEE, moduleEnabled: false, apiAvailable: true},
+		{name: "EE, module disabled, API absent", edition: version.EditionEE, moduleEnabled: false, apiAvailable: false},
+		{name: "CE, module enabled, API available", edition: version.EditionCE, moduleEnabled: true, apiAvailable: true},
+		{name: "CE, module enabled, API absent", edition: version.EditionCE, moduleEnabled: true, apiAvailable: false},
+		{name: "CE, module disabled, API available", edition: version.EditionCE, moduleEnabled: false, apiAvailable: true},
+		{name: "CE, module disabled, API absent", edition: version.EditionCE, moduleEnabled: false, apiAvailable: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := verticalVirtualMachineAutoscalerDefault(tt.edition,
+				func() bool { return tt.moduleEnabled },
+				func() bool { return tt.apiAvailable })
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestVerticalVirtualMachineAutoscalerDefaultSkipsClusterChecks(t *testing.T) {
+	mustNotBeCalled := func() bool {
+		t.Fatal("the check must not run")
+		return false
+	}
+
+	require.False(t, verticalVirtualMachineAutoscalerDefault(version.EditionCE, mustNotBeCalled, mustNotBeCalled),
+		"CE must not look at the cluster")
+	require.False(t, verticalVirtualMachineAutoscalerDefault(version.EditionEE, func() bool { return false }, mustNotBeCalled),
+		"a disabled module must not cause a request to the API server")
+}
+
+func TestVerticalVirtualMachineAutoscalerIsLockedToDefault(t *testing.T) {
+	gate, _, setFromMap, err := New()
+	require.NoError(t, err)
+
+	enabled := gate.Enabled(VerticalVirtualMachineAutoscaler)
+	require.NoError(t, setFromMap(map[string]bool{string(VerticalVirtualMachineAutoscaler): enabled}))
+	require.Error(t, setFromMap(map[string]bool{string(VerticalVirtualMachineAutoscaler): !enabled}))
+}
