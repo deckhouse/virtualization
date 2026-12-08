@@ -321,13 +321,6 @@ tasks:
         fi
         echo "OK: ${folders[*]}"
 
-  test:scripts:js:
-    desc: "Run the tests of the JS scripts of the pipeline"
-    dir: .gitlab/scripts/js
-    cmds:
-      - npm ci --no-audit --no-fund
-      - npm test
-
   test:scripts:python:
     desc: "Run the tests of the Python scripts of the pipeline (needs Pillow, see requirements.txt there)"
     dir: .gitlab/ci/scripts/python
