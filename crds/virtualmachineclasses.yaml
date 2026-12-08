@@ -268,7 +268,10 @@ spec:
                           number of CPU cores.
                         properties:
                           max:
-                            description: Maximum number of CPU cores.
+                            description: |-
+                              Maximum number of CPU cores.
+
+                              The value must be greater than or equal to `min`. Equal `min` and `max` values set a fixed number of CPU cores.
                             example: 10
                             maximum: 1024
                             type: integer
@@ -291,8 +294,10 @@ spec:
                           - min
                         type: object
                         x-kubernetes-validations:
-                          - message: The maximum must be greater than the minimum
-                            rule: self.max > self.min
+                          - message:
+                              The maximum must be greater than or equal to the
+                              minimum
+                            rule: self.max >= self.min
                           - message: The maximum must be greater than the step
                             rule: "has(self.step) ? self.max > self.step : true"
                       dedicatedCores:
@@ -812,7 +817,10 @@ spec:
                           number of CPU cores.
                         properties:
                           max:
-                            description: Maximum number of CPU cores.
+                            description: |-
+                              Maximum number of CPU cores.
+
+                              The value must be greater than or equal to `min`. Equal `min` and `max` values set a fixed number of CPU cores.
                             example: 10
                             maximum: 1024
                             type: integer
@@ -835,8 +843,10 @@ spec:
                           - min
                         type: object
                         x-kubernetes-validations:
-                          - message: The maximum must be greater than the minimum
-                            rule: self.max > self.min
+                          - message:
+                              The maximum must be greater than or equal to the
+                              minimum
+                            rule: self.max >= self.min
                           - message: The maximum must be greater than the step
                             rule: "has(self.step) ? self.max > self.step : true"
                       dedicatedCores:

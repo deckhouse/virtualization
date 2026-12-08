@@ -279,3 +279,22 @@ func TestVirtualMachineClassCPUCEL(t *testing.T) {
 		{name: "vmx with nested virtualization unset", spec: cpu(nil, "vmx")},
 	})
 }
+
+// A sizing policy with equal bounds allows exactly one number of cores. That is how a class offers
+// fixed sizes, so the rule must reject only a maximum below the minimum.
+func TestVirtualMachineClassSizingPolicyCoresCEL(t *testing.T) {
+	cores := func(min, max int64) map[string]interface{} {
+		return map[string]interface{}{
+			"cpu": map[string]interface{}{"type": "Discovery"},
+			"sizingPolicies": []interface{}{
+				map[string]interface{}{"cores": map[string]interface{}{"min": min, "max": max}},
+			},
+		}
+	}
+
+	runCELCases(t, "virtualmachineclasses.yaml", []celCase{
+		{name: "the maximum above the minimum", spec: cores(1, 4)},
+		{name: "the maximum equal to the minimum", spec: cores(2, 2)},
+		{name: "the maximum below the minimum", spec: cores(4, 1), want: "greater than or equal to the minimum"},
+	})
+}

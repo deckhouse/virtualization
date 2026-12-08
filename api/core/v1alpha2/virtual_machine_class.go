@@ -196,7 +196,7 @@ type MemoryMinMax struct {
 	Max *resource.Quantity `json:"max,omitempty"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self.max > self.min",message="The maximum must be greater than the minimum"
+// +kubebuilder:validation:XValidation:rule="self.max >= self.min",message="The maximum must be greater than or equal to the minimum"
 // +kubebuilder:validation:XValidation:rule="has(self.step) ? self.max > self.step : true",message="The maximum must be greater than the step"
 type SizingPolicyCores struct {
 	// Minimum number of CPU cores.
@@ -206,6 +206,8 @@ type SizingPolicyCores struct {
 	// +kubebuilder:example=1
 	Min int `json:"min"`
 	// Maximum number of CPU cores.
+	//
+	// The value must be greater than or equal to `min`. Equal `min` and `max` values set a fixed number of CPU cores.
 	//
 	// +kubebuilder:validation:Required
 	// +kubebuilder:validation:Maximum=1024

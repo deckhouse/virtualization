@@ -20,6 +20,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/deckhouse/virtualization-controller/pkg/controller/service"
@@ -519,6 +520,42 @@ var _ = Describe("SizePolicyService", func() {
 			Expect(err).ShouldNot(BeNil())
 			Expect(err.Error()).To(ContainSubstring("spec.cpu.cores"))
 			Expect(err.Error()).To(ContainSubstring("1 or 5"))
+		})
+	})
+
+	Context("when a policy allows exactly one number of cores", func() {
+		vmClass := &v1alpha2.VirtualMachineClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "vmclasstest"},
+			Spec: v1alpha2.VirtualMachineClassSpec{
+				SizingPolicies: []v1alpha2.SizingPolicy{
+					{Cores: &v1alpha2.SizingPolicyCores{Min: 2, Max: 2}},
+				},
+			},
+		}
+
+		vmWithCores := func(cores int) *v1alpha2.VirtualMachine {
+			return &v1alpha2.VirtualMachine{
+				Spec: v1alpha2.VirtualMachineSpec{
+					VirtualMachineClassName: "vmclasstest",
+					CPU:                     v1alpha2.CPUSpec{Cores: cores, CoreFraction: "10%"},
+				},
+			}
+		}
+
+		It("should pass for that number of cores", func() {
+			err := service.NewSizePolicyService().CheckVMMatchedSizePolicy(vmWithCores(2), vmClass)
+			Expect(err).Should(BeNil())
+		})
+
+		It("should fail for any other number of cores", func() {
+			Expect(service.NewSizePolicyService().CheckVMMatchedSizePolicy(vmWithCores(1), vmClass)).ShouldNot(BeNil())
+			Expect(service.NewSizePolicyService().CheckVMMatchedSizePolicy(vmWithCores(3), vmClass)).ShouldNot(BeNil())
+		})
+
+		It("should report the allowed number of cores as one value", func() {
+			err := service.NewSizePolicyService().CheckVMMatchedSizePolicy(vmWithCores(3), vmClass)
+			Expect(err).ShouldNot(BeNil())
+			Expect(err.Error()).To(ContainSubstring("allowed ranges (2);"))
 		})
 	})
 

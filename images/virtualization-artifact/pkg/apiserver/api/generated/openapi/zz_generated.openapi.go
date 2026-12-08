@@ -409,7 +409,7 @@ func schema_virtualization_api_core_v1alpha3_SizingPolicyCores(ref common.Refere
 					},
 					"max": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Maximum number of CPU cores.",
+							Description: "Maximum number of CPU cores.\n\nThe value must be greater than or equal to `min`. Equal `min` and `max` values set a fixed number of CPU cores.",
 							Default:     0,
 							Type:        []string{"integer"},
 							Format:      "int32",

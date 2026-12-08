@@ -19,6 +19,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -70,6 +71,11 @@ func (e *NoSizingPolicyMatchError) Error() string {
 
 	rangeStrs := make([]string, len(e.Ranges))
 	for i, r := range e.Ranges {
+		if r.Min == r.Max {
+			rangeStrs[i] = strconv.Itoa(r.Min)
+			continue
+		}
+
 		rangeStrs[i] = fmt.Sprintf("%d-%d", r.Min, r.Max)
 	}
 
