@@ -328,6 +328,14 @@ tasks:
       - npm ci --no-audit --no-fund
       - npm test
 
+  test:scripts:python:
+    desc: "Run the tests of the Python scripts of the pipeline (needs Pillow, see requirements.txt there)"
+    dir: .gitlab/ci/scripts/python
+    vars:
+      PYTHON: '{{.PYTHON | default "python3"}}'
+    cmds:
+      - "{{.PYTHON}} -m unittest discover -p '*_test.py'"
+
   test:mr-labels:
     desc: "Run the tests of the merge request labeling script"
     cmds:
