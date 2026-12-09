@@ -6,8 +6,8 @@ metadata:
   annotations:
     en.meta.deckhouse.io/title: "Virtualization: manage cluster resources"
     ru.meta.deckhouse.io/title: "Виртуализация: управление кластерными ресурсами"
-    en.meta.deckhouse.io/description: "Manage cluster virtual images, virtual machine classes, node devices, nodes, namespaces, priority classes and the virtualization module configuration."
-    ru.meta.deckhouse.io/description: "Управление кластерными образами, классами виртуальных машин, устройствами узлов, узлами, пространствами имён, классами приоритета и конфигурацией модуля virtualization."
+    en.meta.deckhouse.io/description: "Manage cluster virtual images, virtual machine classes, node devices, priority classes and the virtualization module configuration."
+    ru.meta.deckhouse.io/description: "Управление кластерными образами, классами виртуальных машин, устройствами узлов, классами приоритета и конфигурацией модуля virtualization."
   labels:
     heritage: deckhouse
     module: virtualization
@@ -59,6 +59,9 @@ rules:
       - update
       - patch
       - delete
+{{- if ne (include "virtualization.rbacv2_new_scheme" .) "true" }}
+  # Before DKP 1.78 the virtualization subsystem manager has no other source of these rights.
+  # From 1.78 the cluster subsystem manager gets them from user-authz.
   - apiGroups:
       - ""
     resources:
@@ -77,15 +80,7 @@ rules:
       - update
       - patch
       - delete
-  - apiGroups:
-      - ""
-    resources:
-      - nodes/log
-      - nodes/metrics
-      - nodes/proxy
-      - nodes/stats
-    verbs:
-      - '*'
+{{- end }}
   - apiGroups:
       - scheduling.k8s.io
     resources:
