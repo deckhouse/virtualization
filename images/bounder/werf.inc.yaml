@@ -12,7 +12,7 @@ imageSpec:
 ---
 image: {{ .ModuleNamePrefix }}{{ .ImageName }}-cbuilder
 final: false
-from: {{ index $.Images "builder/golang-alt-1.26" }}
+from: {{ index $.Images (eq $.SVACE_ENABLED "true" | ternary "builder/c-svace" "builder/c") }}
 git:
   - add: {{ .ModuleDir }}/images/{{ .ImageName }}/static_binaries
     to: /static_binaries
@@ -21,15 +21,17 @@ git:
         - '*.c'
 shell:
   beforeInstall:
-  {{- include "alt packages proxy" . | nindent 2 }}
-  - apt-get install --yes musl-devel musl-devel-static musl-libc
-  {{- include "alt packages clean" . | nindent 2 }}
+  # The v4.0.15 musl-devel config is unavailable from the package registry.
+  - pm -V v4.0.21 install musl-devel
   install:
   - |
     cd /static_binaries
     echo "Building simple app that prints hello cdi"
     mkdir -p /bins
+    # The static compiler needs ptrace interception in Svace.
+    {{- $_ := set $ "SvaceBuildOptions" "--enable-ptrace" }}
     {{- include "image-build.build" (set $ "BuildCommand" `musl-gcc -static -Os -o /bins/hello_bounder hello_bounder.c`) | nindent 6 }}
+    {{- $_ := unset $ "SvaceBuildOptions" }}
     strip /bins/hello_bounder
 
     echo Check output ...
