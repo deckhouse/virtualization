@@ -144,7 +144,8 @@ func (r *ReceiverReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 
 	if controllerutil.AddFinalizer(&rcvr, FinalizerReceiverCleanup) {
 		if err := r.client.Update(ctx, &rcvr); err != nil {
-			return reconcile.Result{}, err
+			// The cache may still show a request that is already deleted.
+			return reconcile.Result{}, client.IgnoreNotFound(err)
 		}
 	}
 	// The source deletes the request when the move ends. One it left behind, because it lost the peer or
@@ -797,7 +798,7 @@ func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.
 
 			controllerutil.RemoveFinalizer(rcvr, FinalizerSourceCleanup)
 
-			return reconcile.Result{}, r.client.Update(ctx, rcvr)
+			return reconcile.Result{}, client.IgnoreNotFound(r.client.Update(ctx, rcvr))
 		}
 
 		return reconcile.Result{}, nil
@@ -877,7 +878,7 @@ func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.
 
 	controllerutil.RemoveFinalizer(rcvr, FinalizerReceiverCleanup)
 
-	return reconcile.Result{RequeueAfter: receiverCleanupRequeue}, r.client.Update(ctx, rcvr)
+	return reconcile.Result{RequeueAfter: receiverCleanupRequeue}, client.IgnoreNotFound(r.client.Update(ctx, rcvr))
 }
 
 const (

@@ -133,6 +133,23 @@ var _ = Describe("ReceiverReconciler", func() {
 		r = &ReceiverReconciler{client: cl, apiReader: cl, namespace: "d8-virtualization"}
 	}
 
+	It("ends without an error when the request is deleted before it gets its finalizer", func() {
+		setup(newReceiverNotCreated())
+		// The cache still shows the request; the API server no longer has it.
+		r.client = interceptor.NewClient(cl.(client.WithWatch), interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				Expect(c.Delete(ctx, obj.DeepCopyObject().(client.Object))).To(Succeed())
+
+				return c.Update(ctx, obj, opts...)
+			},
+		})
+
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res).To(Equal(reconcile.Result{}))
+		Expect(k8serrors.IsNotFound(cl.Get(ctx, key, &intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}))).To(BeTrue())
+	})
+
 	It("uses the address reserved before the request without replacing its VMIPAddress", func() {
 		reserved := &v1alpha2.VirtualMachineIPAddress{
 			ObjectMeta: metav1.ObjectMeta{Name: "reserved", Namespace: ns, UID: "reserved-ip-uid"},
