@@ -745,6 +745,126 @@ var _ = Describe("ReceiverReconciler", func() {
 		Expect(receiver().DeletionTimestamp).To(BeNil())
 	})
 
+	It("fails a running request whose received VM is deleted before the source took the result", func() {
+		rcvr := newReceiver()
+		rcvr.CreationTimestamp = metav1.Now()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		setup(rcvr)
+
+		deleted := metav1.Now()
+		r.apiReader = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", UID: "vm-1", DeletionTimestamp: &deleted, Finalizers: []string{"test/hold"}}},
+		).Build()
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Status.Phase).To(Equal(intvirtv1alpha1.ReceiverFailed))
+		Expect(receiver().Status.Reason).To(Equal(ReceiverReasonVirtualMachineDeleted))
+		Expect(receiver().DeletionTimestamp).To(BeNil(), "the source must read why its VM stays")
+	})
+
+	It("fails a running request whose received VM is gone before the source took the result", func() {
+		rcvr := newReceiver()
+		rcvr.CreationTimestamp = metav1.Now()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		setup(rcvr)
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Status.Phase).To(Equal(intvirtv1alpha1.ReceiverFailed))
+		Expect(receiver().Status.Reason).To(Equal(ReceiverReasonVirtualMachineDeleted))
+		Expect(receiver().DeletionTimestamp).To(BeNil())
+	})
+
+	It("fails a running request deleted together with its received VM, as when their project is deleted", func() {
+		rcvr := newReceiver()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		setup(rcvr)
+		Expect(cl.Delete(ctx, receiver())).To(Succeed())
+
+		deleted := metav1.Now()
+		r.apiReader = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", UID: "vm-1", DeletionTimestamp: &deleted, Finalizers: []string{"test/hold"}}},
+		).Build()
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Status.Phase).To(Equal(intvirtv1alpha1.ReceiverFailed))
+		Expect(receiver().Status.Reason).To(Equal(ReceiverReasonVirtualMachineDeleted))
+		Expect(receiver().Finalizers).To(ContainElement(FinalizerSourceCleanup))
+	})
+
+	It("fails a running request and releases it when its project is being deleted", func() {
+		rcvr := newReceiver()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		setup(rcvr)
+		Expect(cl.Delete(ctx, receiver())).To(Succeed())
+
+		deleted := metav1.Now()
+		r.apiReader = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", UID: "vm-1"}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, DeletionTimestamp: &deleted, Finalizers: []string{"test/hold"}}},
+		).Build()
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Status.Phase).To(Equal(intvirtv1alpha1.ReceiverFailed), "the source must not read Running for a VM that goes with its project")
+		Expect(receiver().Status.Reason).To(Equal(ReceiverReasonVirtualMachineDeleted))
+
+		Eventually(func() bool {
+			_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+
+			var current intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+
+			return k8serrors.IsNotFound(cl.Get(ctx, key, &current))
+		}).Should(BeTrue(), "the request must not hold the deletion of the project until its TTL")
+	})
+
+	It("keeps the confirmation of a running request the source has taken when the VM is deleted later", func() {
+		rcvr := newReceiver()
+		rcvr.CreationTimestamp = metav1.Now()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverRunning, true
+		setup(rcvr)
+
+		deleted := metav1.Now()
+		r.apiReader = fake.NewClientBuilder().WithScheme(newScheme()).WithObjects(
+			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web", UID: "vm-1", DeletionTimestamp: &deleted, Finalizers: []string{"test/hold"}}},
+		).Build()
+
+		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(receiver().Status.Phase).To(Equal(intvirtv1alpha1.ReceiverRunning))
+	})
+
+	It("removes a request failed for its deleted VM when the source does not take the result", func() {
+		rcvr := newReceiver()
+		rcvr.CreationTimestamp = metav1.Now()
+		rcvr.Finalizers = []string{FinalizerReceiverCleanup, FinalizerSourceCleanup}
+		rcvr.Status.Phase, rcvr.Status.ReceiverStarted = intvirtv1alpha1.ReceiverFailed, true
+		rcvr.Status.Reason = ReceiverReasonVirtualMachineDeleted
+		rcvr.Status.FinishedAt = &metav1.Time{Time: time.Now()}
+		setup(rcvr)
+
+		res, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0), "the request waits for the source to read why")
+
+		request := receiver()
+		request.Status.FinishedAt = &metav1.Time{Time: time.Now().Add(-receiverFailedTTL - time.Minute)}
+		Expect(cl.Status().Update(ctx, request)).To(Succeed())
+
+		reconcileOnce() // deletes the request
+		reconcileOnce() // lets the finalizers go
+		reconcileOnce()
+		Expect(k8serrors.IsNotFound(cl.Get(ctx, key, &intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}))).To(BeTrue())
+	})
+
 	It("removes a request the source left behind, once its purpose is served", func() {
 		old := newReceiver()
 		old.CreationTimestamp = metav1.NewTime(time.Now().Add(-receiverRunningTTL - time.Minute))

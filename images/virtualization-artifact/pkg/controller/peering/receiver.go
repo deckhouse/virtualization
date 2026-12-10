@@ -38,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -148,6 +149,10 @@ func (r *ReceiverReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 			return reconcile.Result{}, client.IgnoreNotFound(err)
 		}
 	}
+
+	if revoked, err := r.revokeArrival(ctx, &rcvr); err != nil || revoked {
+		return reconcile.Result{RequeueAfter: receiverCleanupRequeue}, err
+	}
 	// The source deletes the request when the move ends. One it left behind, because it lost the peer or
 	// confirmed nothing, goes here: a failed one once the source had time to read why, a running one after
 	// a day; the VM that ran here stays either way. A request whose move never started goes too: the
@@ -161,8 +166,10 @@ func (r *ReceiverReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		}
 	}
 
-	// The VM controller completes handover and recovery after arrival.
-	if rcvr.Status.ReceiverStarted && rcvr.Status.Phase != intvirtv1alpha1.ReceiverRunning {
+	// The VM controller completes handover and recovery after arrival. A request whose VM is deleted has
+	// no VM to complete: it waits for the source and then goes.
+	revoked := rcvr.Status.Phase == intvirtv1alpha1.ReceiverFailed && rcvr.Status.Reason == ReceiverReasonVirtualMachineDeleted
+	if rcvr.Status.ReceiverStarted && rcvr.Status.Phase != intvirtv1alpha1.ReceiverRunning && !revoked {
 		return reconcile.Result{}, nil
 	}
 
@@ -183,7 +190,8 @@ func (r *ReceiverReconciler) Reconcile(ctx context.Context, req reconcile.Reques
 		}
 	}
 
-	if rcvr.Status.Phase == intvirtv1alpha1.ReceiverRunning {
+	// revokeArrival has read the VM of a request that the source still holds.
+	if rcvr.Status.Phase == intvirtv1alpha1.ReceiverRunning && !controllerutil.ContainsFinalizer(&rcvr, FinalizerSourceCleanup) {
 		// A retained arrival record must not reserve the name after the VM moves away.
 		// Check the live API: an informer miss must not discard confirmation of an arrival.
 		var vm v1alpha2.VirtualMachine
@@ -433,6 +441,49 @@ func (r *ReceiverReconciler) cleanupState(ctx context.Context, rcvr *intvirtv1al
 	}
 
 	return receiverCleanupUnstarted, nil
+}
+
+// revokeArrival fails a request whose received VM goes before the source took the result. The source
+// deletes its copy on a confirmed arrival, so it must not read one for a VM that is deleted here, as when
+// the project of the VM is deleted. It reports whether the request was failed now.
+func (r *ReceiverReconciler) revokeArrival(ctx context.Context, rcvr *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+	arrived := rcvr.Status.ReceiverStarted || rcvr.Status.Phase == intvirtv1alpha1.ReceiverRunning
+	if !arrived || rcvr.Status.Phase == intvirtv1alpha1.ReceiverFailed || !controllerutil.ContainsFinalizer(rcvr, FinalizerSourceCleanup) {
+		return false, nil
+	}
+
+	// Check the live API: an informer miss must not discard confirmation of an arrival.
+	var vm v1alpha2.VirtualMachine
+
+	err := r.apiReader.Get(ctx, types.NamespacedName{Namespace: rcvr.Namespace, Name: rcvr.Name}, &vm)
+	if err != nil && !k8serrors.IsNotFound(err) {
+		return false, err
+	}
+
+	if err == nil && CreatedVirtualMachine(rcvr, &vm) && vm.DeletionTimestamp == nil {
+		// The VM of a project that is being deleted goes next.
+		terminating, err := r.namespaceTerminating(ctx, rcvr.Namespace)
+		if err != nil || !terminating {
+			return false, err
+		}
+	}
+
+	// A request without the UID of its VM cannot tell another VM of the name from its own.
+	if err == nil && !CreatedVirtualMachine(rcvr, &vm) && rcvr.Status.VirtualMachineUID == "" {
+		return false, nil
+	}
+
+	return true, SetReceiverFailed(ctx, r.client, rcvr, ReceiverReasonVirtualMachineDeleted,
+		fmt.Sprintf("the received VirtualMachine %q was deleted before the source cluster confirmed the move", rcvr.Name))
+}
+
+func (r *ReceiverReconciler) namespaceTerminating(ctx context.Context, name string) (bool, error) {
+	var ns corev1.Namespace
+	if err := r.apiReader.Get(ctx, types.NamespacedName{Name: name}, &ns); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+
+	return ns.DeletionTimestamp != nil, nil
 }
 
 // migrationStarted tells a migration state that shows any progress past the wait for the source.
@@ -790,9 +841,30 @@ func receivedVM(src *v1alpha2.VirtualMachine, namespace, name, ipName string) *v
 // cleanup removes the objects created for the request when the VM has not run here: they hold blank disks.
 // After the VM has run, they are a regular VM of this cluster and stay.
 func (r *ReceiverReconciler) cleanup(ctx context.Context, rcvr *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (reconcile.Result, error) {
+	if _, err := r.revokeArrival(ctx, rcvr); err != nil {
+		return reconcile.Result{}, err
+	}
+
 	if !controllerutil.ContainsFinalizer(rcvr, FinalizerReceiverCleanup) {
 		if controllerutil.ContainsFinalizer(rcvr, FinalizerSourceCleanup) {
-			if wait := receiverRunningTTL - time.Since(receiverPhaseSince(rcvr)); wait > 0 {
+			// The source loses its access with the project, so it cannot take the result or release the request.
+			terminating, err := r.namespaceTerminating(ctx, rcvr.Namespace)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+
+			if terminating {
+				controllerutil.RemoveFinalizer(rcvr, FinalizerSourceCleanup)
+
+				return reconcile.Result{}, r.client.Update(ctx, rcvr)
+			}
+
+			ttl := receiverRunningTTL
+			if rcvr.Status.Phase == intvirtv1alpha1.ReceiverFailed {
+				ttl = receiverFailedTTL
+			}
+
+			if wait := ttl - time.Since(receiverPhaseSince(rcvr)); wait > 0 {
 				return reconcile.Result{RequeueAfter: min(wait, receiverExchangeResync)}, nil
 			}
 
@@ -1007,11 +1079,16 @@ func SetupReceiverController(mgr manager.Manager, namespace string) error {
 
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: vmim.Namespace, Name: vmim.Spec.VMIName}}}
 	})
+	vmChanged := predicate.Or(predicate.GenerationChangedPredicate{}, predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return e.ObjectOld.GetDeletionTimestamp().IsZero() && !e.ObjectNew.GetDeletionTimestamp().IsZero()
+		},
+	})
 
 	return builder.ControllerManagedBy(mgr).
 		Named(receiverControllerName).
 		For(&intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver{}).
-		Watches(&v1alpha2.VirtualMachine{}, sameName, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha2.VirtualMachine{}, sameName, builder.WithPredicates(vmChanged)).
 		Watches(&virtv1.VirtualMachineInstance{}, sameName, builder.WithPredicates(receivingVMI)).
 		Watches(&virtv1.VirtualMachineInstanceMigration{}, receivingMigration).
 		Complete(&ReceiverReconciler{client: mgr.GetClient(), apiReader: mgr.GetAPIReader(), namespace: namespace})

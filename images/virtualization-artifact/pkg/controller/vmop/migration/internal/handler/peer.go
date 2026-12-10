@@ -835,7 +835,8 @@ func (h PeerMigrationHandler) releaseOnDeletionTimeout(ctx context.Context, vmop
 				return false, err
 			}
 
-			_ = peerClient.Delete(ctx, receiver)
+			// The receiving controller can clean up by TTL if the request changed or is unreachable.
+			_ = peerClient.Delete(ctx, receiver, client.Preconditions{UID: &receiver.UID, ResourceVersion: &receiver.ResourceVersion})
 		}
 	}
 
@@ -932,8 +933,31 @@ func (h PeerMigrationHandler) waitForPeerRunning(vmop *v1alpha2.VirtualMachineOp
 	}
 }
 
-// moved removes the source only after the receiver has confirmed a running guest.
+// moved removes the source only after the receiver has confirmed a running guest. The VM here is the only
+// copy left when the peer deletes the received one, so it is kept then.
 func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+	if receiver.Status.Phase == intvirtv1alpha1.ReceiverRunning {
+		// The confirmation was read before the other calls of this reconcile: the peer may have deleted the VM since.
+		var current intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+
+		err := peer.Get(ctx, client.ObjectKeyFromObject(receiver), &current)
+		switch {
+		case k8serrors.IsNotFound(err):
+			return h.keepSource(ctx, peer, vmop, nil)
+		case err != nil:
+			return false, err
+		case current.UID != receiver.UID:
+			return h.keepSource(ctx, peer, vmop, nil)
+		}
+
+		receiver = &current
+	}
+
+	revoked := receiver.Status.Phase == intvirtv1alpha1.ReceiverFailed && receiver.Status.Reason == peering.ReceiverReasonVirtualMachineDeleted
+	if revoked || !receiver.DeletionTimestamp.IsZero() {
+		return h.keepSource(ctx, peer, vmop, receiver)
+	}
+
 	if receiver.Status.Phase != intvirtv1alpha1.ReceiverRunning {
 		h.waitForPeerRunning(vmop)
 		return false, nil
@@ -943,14 +967,8 @@ func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmo
 		return false, err
 	}
 
-	if err := h.releaseReceiver(ctx, peer, receiver); err != nil {
+	if err := h.cleanupReceiver(ctx, peer, receiver); err != nil {
 		return false, err
-	}
-
-	if receiver.DeletionTimestamp.IsZero() {
-		if err := peer.Delete(ctx, receiver); client.IgnoreNotFound(err) != nil {
-			return false, err
-		}
 	}
 
 	msg := fmt.Sprintf("The virtual machine has moved to peer cluster %q.", commonvmop.PeerName(vmop))
@@ -959,6 +977,37 @@ func (h PeerMigrationHandler) moved(ctx context.Context, peer client.Client, vmo
 	controllerutil.RemoveFinalizer(vmop, v1alpha2.FinalizerVMOPCleanup)
 
 	return true, nil
+}
+
+// keepSource ends a move when the peer withdraws its confirmation or the original request is gone.
+func (h PeerMigrationHandler) keepSource(ctx context.Context, peer client.Client, vmop *v1alpha2.VirtualMachineOperation, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) (bool, error) {
+	if err := h.releaseVMWithManualPolicy(ctx, vmop); err != nil {
+		return false, err
+	}
+
+	if err := h.cleanupReceiver(ctx, peer, receiver); err != nil {
+		return false, err
+	}
+
+	msg := fmt.Sprintf("Peer cluster %q no longer confirms that the virtual machine is available. Check whether it still runs there and verify that the source disks are available before starting it in this cluster.", commonvmop.PeerName(vmop))
+	h.complete(vmop, v1alpha2.VMOPPhaseFailed, vmopcondition.ReasonPeerRejected, msg)
+	h.recorder.Event(vmop, corev1.EventTypeWarning, v1alpha2.ReasonErrVMOPFailed, msg)
+	controllerutil.RemoveFinalizer(vmop, v1alpha2.FinalizerVMOPCleanup)
+
+	return true, nil
+}
+
+// cleanupReceiver releases the request after the source has acted on its result.
+func (h PeerMigrationHandler) cleanupReceiver(ctx context.Context, peer client.Client, receiver *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) error {
+	if receiver == nil {
+		return nil
+	}
+
+	if err := h.releaseReceiver(ctx, peer, receiver); err != nil || !receiver.DeletionTimestamp.IsZero() {
+		return err
+	}
+
+	return client.IgnoreNotFound(peer.Delete(ctx, receiver, client.Preconditions{UID: &receiver.UID}))
 }
 
 // releaseReceiver acknowledges a result while preserving the receiving controller's cleanup finalizer.
@@ -1216,6 +1265,11 @@ func (h PeerMigrationHandler) cleanupFailed(ctx context.Context, vmop *v1alpha2.
 		return res.IsZero() && err == nil, err
 	}
 
+	// Keep the request available while KubeVirt can still complete the switchover.
+	if src != nil && !src.IsFinal() {
+		return false, nil
+	}
+
 	gone, timedOut, err := h.removeReceiver(ctx, peerClient, receiver)
 	if err != nil || (!gone && !timedOut) {
 		return false, err
@@ -1315,7 +1369,7 @@ func (h PeerMigrationHandler) removeReceiver(ctx context.Context, peer client.Cl
 	}
 
 	if receiver.DeletionTimestamp.IsZero() {
-		if err = peer.Delete(ctx, receiver); client.IgnoreNotFound(err) != nil {
+		if err = peer.Delete(ctx, receiver, client.Preconditions{UID: &receiver.UID, ResourceVersion: &receiver.ResourceVersion}); client.IgnoreNotFound(err) != nil {
 			return false, false, err
 		}
 
@@ -1327,6 +1381,8 @@ func (h PeerMigrationHandler) removeReceiver(ctx context.Context, peer client.Cl
 			return true, false, nil
 		case err != nil:
 			return false, false, err
+		case current.UID != receiver.UID:
+			return true, false, nil
 		}
 
 		receiver = &current

@@ -739,6 +739,10 @@ var _ = Describe("PeerMigrationHandler", func() {
 		Expect(handleResult().RequeueAfter).To(Equal(peerRequeue))
 		Expect(movedMark()).To(Equal("move"))
 
+		var receiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+		Expect(peer.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web"}, &receiver)).To(Succeed())
+		Expect(receiver.DeletionTimestamp).To(BeNil(), "the guest can still arrive while the source abort is pending")
+
 		mig = sourceMigration()
 		Expect(mig.DeletionTimestamp).NotTo(BeNil())
 		mig.Status.Phase = virtv1.MigrationFailed
@@ -1384,7 +1388,7 @@ var _ = Describe("PeerMigrationHandler", func() {
 		Expect(movedMark()).To(BeEmpty())
 	})
 
-	It("finishes the move when the guest arrives while the request is being removed", func() {
+	It("keeps the source when the guest arrives while the request is being removed", func() {
 		handle()
 		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
 		handle()
@@ -1412,9 +1416,13 @@ var _ = Describe("PeerMigrationHandler", func() {
 
 		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
 		handle()
-		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseCompleted))
-		Expect(isGone(local, &v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}})).To(BeTrue())
-		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-root"}})).To(BeTrue())
+		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
+		Expect(completed().Reason).To(Equal(string(vmopcondition.ReasonPeerRejected)))
+
+		var vm v1alpha2.VirtualMachine
+		Expect(local.Get(ctx, client.ObjectKeyFromObject(&r), &vm)).To(Succeed())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
+		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-root"}})).To(BeFalse())
 		Expect(peer.Get(ctx, client.ObjectKeyFromObject(&r), &r)).To(Succeed())
 	})
 
@@ -1560,7 +1568,7 @@ var _ = Describe("PeerMigrationHandler", func() {
 		Expect(vmop.Finalizers).To(BeEmpty())
 	})
 
-	It("releases a cancelled VM only once the peer has removed the request", func() {
+	It("keeps a cancelled source stopped if the peer reports arrival on a deleting request", func() {
 		handle()
 		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
 		handle()
@@ -1586,12 +1594,11 @@ var _ = Describe("PeerMigrationHandler", func() {
 		r.Status.ReceiverStarted = true
 		Expect(peer.Update(ctx, &r)).To(Succeed())
 		handle()
-		Expect(movedMark()).To(Equal("move"))
-
-		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
-		handle()
 		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseTerminating))
-		Expect(isGone(local, &v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}})).To(BeTrue())
+		Expect(movedMark()).To(BeEmpty())
+		Expect(local.Get(ctx, key, &vm)).To(Succeed())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
+		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-root"}})).To(BeFalse())
 	})
 
 	It("finishes a cancelled move whose guest arrived while the migration here still runs", func() {
@@ -2046,6 +2053,158 @@ var _ = Describe("PeerMigrationHandler", func() {
 
 		finishRequest()
 		Expect(isGone(peer, &receiver)).To(BeTrue(), "normal cleanup needs no TTL delay once both controllers finish")
+	})
+
+	It("keeps the VM when the peer deletes the request after it confirmed Running, as when the project there is deleted", func() {
+		handle()
+		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
+		handle()
+		setSourcePhase(virtv1.MigrationSucceeded, nil)
+
+		key := types.NamespacedName{Namespace: ns, Name: "web"}
+
+		var receiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+		Expect(peer.Get(ctx, key, &receiver)).To(Succeed())
+		Expect(receiver.Finalizers).To(ContainElement(peering.FinalizerSourceCleanup))
+		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
+		Expect(peer.Get(ctx, key, &receiver)).To(Succeed())
+		Expect(peer.Delete(ctx, &receiver)).To(Succeed())
+		handle()
+
+		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
+		Expect(completed().Reason).To(Equal(string(vmopcondition.ReasonPeerRejected)))
+		Expect(completed().Message).To(ContainSubstring("Check whether it still runs there"))
+		Expect(movedMark()).To(BeEmpty())
+
+		var vm v1alpha2.VirtualMachine
+		Expect(local.Get(ctx, key, &vm)).To(Succeed())
+		Expect(vm.DeletionTimestamp).To(BeNil())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
+		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Name: "web-root", Namespace: ns}})).To(BeFalse())
+		Expect(isGone(peer, &receiver)).To(BeTrue(), "the source must not hold the deletion of the project in the peer")
+	})
+
+	DescribeTable("keeps the VM when the last read cannot confirm the original request", func(changeRequest func(client.WithWatch, *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver)) {
+		handle()
+		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
+		handle()
+		setSourcePhase(virtv1.MigrationSucceeded, nil)
+		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
+
+		key := types.NamespacedName{Namespace: ns, Name: "web"}
+		reads := 0
+		h.peers = fakePeers{client: interceptor.NewClient(peer.(client.WithWatch), interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if r, ok := obj.(*intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver); ok {
+					reads++
+					if reads == 2 {
+						Expect(cl.Get(ctx, k, r)).To(Succeed())
+						changeRequest(cl, r)
+					}
+				}
+
+				return cl.Get(ctx, k, obj, opts...)
+			},
+		})}
+
+		handle()
+
+		Expect(reads).To(BeNumerically(">=", 2))
+		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
+
+		var vm v1alpha2.VirtualMachine
+		Expect(local.Get(ctx, key, &vm)).To(Succeed())
+		Expect(vm.DeletionTimestamp).To(BeNil())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
+
+		var disk v1alpha2.VirtualDisk
+		Expect(local.Get(ctx, types.NamespacedName{Namespace: ns, Name: "web-root"}, &disk)).To(Succeed())
+		Expect(disk.DeletionTimestamp).To(BeNil())
+	},
+		Entry("request reports that the received VM was deleted", func(cl client.WithWatch, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) {
+			r.Status.Phase = intvirtv1alpha1.ReceiverFailed
+			r.Status.Reason = peering.ReceiverReasonVirtualMachineDeleted
+			Expect(cl.Update(ctx, r)).To(Succeed())
+		}),
+		Entry("request is deleting", func(cl client.WithWatch, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) {
+			Expect(cl.Delete(ctx, r)).To(Succeed())
+		}),
+		Entry("request is gone", func(cl client.WithWatch, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) {
+			r.Finalizers = nil
+			Expect(cl.Update(ctx, r)).To(Succeed())
+			Expect(cl.Delete(ctx, r)).To(Succeed())
+		}),
+		Entry("request is replaced", func(cl client.WithWatch, r *intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver) {
+			r.Finalizers = nil
+			Expect(cl.Update(ctx, r)).To(Succeed())
+			Expect(cl.Delete(ctx, r)).To(Succeed())
+			replacement := r.DeepCopy()
+			replacement.ResourceVersion = ""
+			replacement.UID = "replacement"
+			Expect(cl.Create(ctx, replacement)).To(Succeed())
+		}),
+	)
+
+	It("keeps the VM when the peer reports that the received VM was deleted", func() {
+		handle()
+		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
+		handle()
+		setSourcePhase(virtv1.MigrationSucceeded, nil)
+		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
+
+		key := types.NamespacedName{Namespace: ns, Name: "web"}
+
+		var receiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+		Expect(peer.Get(ctx, key, &receiver)).To(Succeed())
+		receiver.Status.Phase, receiver.Status.Reason = intvirtv1alpha1.ReceiverFailed, peering.ReceiverReasonVirtualMachineDeleted
+		Expect(peer.Update(ctx, &receiver)).To(Succeed())
+		handle()
+
+		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
+		Expect(movedMark()).To(BeEmpty())
+
+		var vm v1alpha2.VirtualMachine
+		Expect(local.Get(ctx, key, &vm)).To(Succeed())
+		Expect(vm.DeletionTimestamp).To(BeNil())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
+		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Name: "web-root", Namespace: ns}})).To(BeFalse())
+		Expect(isGone(peer, &receiver)).To(BeTrue())
+	})
+
+	It("asks the user to verify the source disks after cleanup was interrupted", func() {
+		handle()
+		setReceiverPhase(intvirtv1alpha1.ReceiverReady, "")
+		handle()
+		setSourcePhase(virtv1.MigrationSucceeded, nil)
+		setReceiverPhase(intvirtv1alpha1.ReceiverRunning, "")
+
+		h.client = interceptor.NewClient(local.(client.WithWatch), interceptor.Funcs{
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*v1alpha2.VirtualMachine); ok {
+					return errors.New("source VM deletion interrupted")
+				}
+
+				return cl.Delete(ctx, obj, opts...)
+			},
+		})
+		_, err := h.Handle(ctx, vmop)
+		Expect(err).To(MatchError("source VM deletion interrupted"))
+		Expect(isGone(local, &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web-root"}})).To(BeTrue())
+
+		key := types.NamespacedName{Namespace: ns, Name: "web"}
+
+		var receiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+		Expect(peer.Get(ctx, key, &receiver)).To(Succeed())
+		receiver.Status.Phase, receiver.Status.Reason = intvirtv1alpha1.ReceiverFailed, peering.ReceiverReasonVirtualMachineDeleted
+		Expect(peer.Update(ctx, &receiver)).To(Succeed())
+
+		handle()
+		Expect(vmop.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
+		Expect(completed().Message).To(ContainSubstring("verify that the source disks are available"))
+
+		var vm v1alpha2.VirtualMachine
+		Expect(local.Get(ctx, key, &vm)).To(Succeed())
+		Expect(vm.Spec.RunPolicy).To(Equal(v1alpha2.ManualPolicy))
 	})
 
 	It("rejects an older peer before transfer when it cannot protect the migration result", func() {
