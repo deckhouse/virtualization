@@ -94,7 +94,8 @@ if [[ ! -d schemas ]]; then
   echo " ClusterLogDestination"
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/4a9b5fc21f29c4310e3739508a066dd43a87d681/modules/460-log-shipper/crds/cluster-log-destination.yaml
   echo " Descheduler"
-  curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/refs/tags/v1.77.13/modules/400-descheduler/crds/deschedulers.yaml
+  # The Prometheus rebalancing policy needs the fields introduced in Deckhouse 1.78.
+  curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/refs/tags/v1.78.0/modules/400-descheduler/crds/deschedulers.yaml
   echo " CiliumClusterwideNetworkPolicy"
   curl -LOs https://raw.githubusercontent.com/deckhouse/deckhouse/refs/heads/main/modules/021-cni-cilium/crds/cilium/ciliumclusterwidenetworkpolicies.yaml
   echo " KubeSchedulerWebhookConfiguration"

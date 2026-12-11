@@ -1469,8 +1469,14 @@ Over time, the distribution of virtual machines across nodes stops being even. T
 
 Rebalancing solves two tasks:
 
-- It evens out the load. DP tracks how much CPU is reserved on each node and, when a node reserves more than 80%, moves some VMs to the nodes that reserve less than 50%.
+- It evens out CPU utilization. DP moves VMs from overloaded nodes to underutilized nodes according to the policy below.
 - It restores correct placement. DP checks whether the current node meets the VM requirements and the rules of mutual VM placement. For example, if the rules forbid keeping certain VMs on the same node, the extra ones are moved.
+
+DP uses CPU utilization averaged over 15 minutes from Prometheus. Source nodes exceed the cluster average by more than five percentage points. Target nodes are at least five percentage points below the average. This strategy has a per-node eviction limit of two, which also counts background evictions in progress. This limit does not apply to placement corrections.
+
+{{< alert level="info" >}}
+Deckhouse versions below 1.78 use absolute CPU thresholds: above 80% for source nodes and at or below 50% for target nodes. The platform selects the metric source: pod requests or node usage from the Metrics API.
+{{< /alert >}}
 
 DP sets the rebalancing parameters itself: with the `descheduler` module enabled, it creates a Descheduler resource named `virtualization` and selects in it only the machines that can be moved by live migration.
 

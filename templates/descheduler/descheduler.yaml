@@ -1,4 +1,6 @@
 {{ if has "deckhouse.io/v1alpha2/Descheduler" .Values.global.discovery.apiVersions }}
+{{- $deckhouseVersion := .Values.global.deckhouseVersion | default "dev" | toString }}
+{{- $newPolicy := or (eq $deckhouseVersion "dev") (semverCompare ">=1.78.0-0" $deckhouseVersion) }}
 apiVersion: deckhouse.io/v1alpha2
 kind: Descheduler
 metadata:
@@ -20,10 +22,21 @@ spec:
   strategies:
     lowNodeUtilization:
       enabled: true
+      {{- if $newPolicy }}
+      evictionLimits:
+        node: 2
+      metricsSource: Prometheus
+      thresholds:
+        cpu: 5
+      targetThresholds:
+        cpu: 5
+      useDeviationThresholds: true
+      {{- else }}
       thresholds:
         cpu: 50
       targetThresholds:
         cpu: 80
+      {{- end }}
     removePodsViolatingInterPodAntiAffinity:
       enabled: true
     removePodsViolatingNodeAffinity:
