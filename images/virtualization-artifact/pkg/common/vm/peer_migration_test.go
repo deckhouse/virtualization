@@ -34,6 +34,10 @@ import (
 	intvirtv1alpha1 "github.com/deckhouse/virtualization/api/internalvirtualization/v1alpha1"
 )
 
+var _ = It("reports no incoming migration for a missing VM", func() {
+	Expect(IsReceivingFromPeer(nil)).To(BeFalse())
+})
+
 var _ = Describe("PeerMigrationLockError", func() {
 	const ns = "app-x"
 

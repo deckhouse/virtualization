@@ -510,11 +510,15 @@ var _ = Describe("syncMigrationReceiver", func() {
 			Expect(done).To(BeFalse())
 		})
 
-		It("releases ownership before confirming that the received instance is running", func() {
+		It("waits for a running and unlocked VM status before confirming the receive", func() {
 			kvvmi := newEmptyKVVMI(vm.Name, vm.Namespace)
 			kvvmi.Status.Phase = virtv1.Running
 			kvvmi.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(kvvm, virtv1.GroupVersion.WithKind("VirtualMachine"))}
-			fakeClient, _, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
+			vm.Status.Phase = v1alpha2.MachineStarting
+			vm.Status.Conditions = []metav1.Condition{
+				{Type: vmcondition.TypeReceivingFromPeer.String(), Status: metav1.ConditionTrue},
+			}
+			fakeClient, resource, vmState := setupEnvironment(vm, vd, received, kvvm, kvvmi, receiver)
 			h := &SyncKvvmHandler{client: fakeClient}
 
 			done, err := h.syncMigrationReceiver(context.Background(), vmState, receiver)
@@ -530,6 +534,48 @@ var _ = Describe("syncMigrationReceiver", func() {
 			Expect(gotVD.OwnerReferences).To(BeEmpty())
 
 			var gotReceiver intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiver
+			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
+			Expect(gotReceiver.Status.ReceiverStarted).To(BeTrue())
+			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverReady))
+
+			Expect(resource.Fetch(context.Background())).To(Succeed())
+			meta.RemoveStatusCondition(&resource.Changed().Status.Conditions, vmcondition.TypeReceivingFromPeer.String())
+
+			done, err = h.syncMigrationReceiver(context.Background(), vmState, &gotReceiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
+			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverReady))
+
+			Expect(resource.Update(context.Background())).To(Succeed())
+			Expect(resource.Fetch(context.Background())).To(Succeed())
+
+			done, err = h.syncMigrationReceiver(context.Background(), vmState, &gotReceiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
+			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverReady))
+
+			resource.Changed().Status.Phase = v1alpha2.MachineRunning
+			meta.SetStatusCondition(&resource.Changed().Status.Conditions, metav1.Condition{
+				Type: vmcondition.TypeReceivingFromPeer.String(), Status: metav1.ConditionTrue,
+			})
+			Expect(resource.Update(context.Background())).To(Succeed())
+			Expect(resource.Fetch(context.Background())).To(Succeed())
+
+			done, err = h.syncMigrationReceiver(context.Background(), vmState, &gotReceiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
+			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
+			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverReady), "the running VM is still locked")
+
+			meta.RemoveStatusCondition(&resource.Changed().Status.Conditions, vmcondition.TypeReceivingFromPeer.String())
+			Expect(resource.Update(context.Background())).To(Succeed())
+			Expect(resource.Fetch(context.Background())).To(Succeed())
+
+			done, err = h.syncMigrationReceiver(context.Background(), vmState, &gotReceiver)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(done).To(BeTrue())
 			Expect(fakeClient.Get(context.Background(), client.ObjectKeyFromObject(receiver), &gotReceiver)).To(Succeed())
 			Expect(gotReceiver.Status.Phase).To(Equal(intvirtv1alpha1.ReceiverRunning))
 		})
@@ -568,6 +614,9 @@ var _ = Describe("syncMigrationReceiver", func() {
 			Expect(cl.Get(ctx, client.ObjectKeyFromObject(kvvmi), kvvmi)).To(Succeed())
 			kvvmi.Status.Phase = virtv1.Running
 			Expect(cl.Status().Update(ctx, kvvmi)).To(Succeed())
+
+			vm.Status.Phase = v1alpha2.MachineRunning
+			Expect(cl.Status().Update(ctx, vm)).To(Succeed())
 			Expect(resource.Fetch(ctx)).To(Succeed())
 			done, err = h.syncMigrationReceiver(ctx, vmState, receiver)
 			Expect(err).NotTo(HaveOccurred())

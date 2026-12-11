@@ -37,8 +37,9 @@ import (
 // created in the peer. It needs nothing from the peer: what the peer checks itself, it reports through
 // the request to receive.
 type peerMigrationValidator struct {
-	client client.Client
-	peers  pairedPeers
+	client    client.Client
+	apiReader client.Reader
+	peers     pairedPeers
 }
 
 // pairedPeers tells whether a project is paired with a peer that offers virtualization to it.
@@ -67,12 +68,21 @@ func (v *peerMigrationValidator) ValidateCreate(ctx context.Context, vmop *v1alp
 		return nil, fmt.Errorf("failed to check the peer cluster: %w", err)
 	}
 
+	return nil, v.validateVM(ctx, types.NamespacedName{Name: vmop.Spec.VirtualMachine, Namespace: vmop.Namespace})
+}
+
+func (v *peerMigrationValidator) validateVM(ctx context.Context, key types.NamespacedName) error {
+	// An operation can complete before this webhook's cache observes the VM state.
 	vm := &v1alpha2.VirtualMachine{}
-	if err := v.client.Get(ctx, types.NamespacedName{Name: vmop.Spec.VirtualMachine, Namespace: vmop.Namespace}, vm); err != nil {
-		return nil, fmt.Errorf("failed to get VirtualMachine: %w", err)
+	if err := v.apiReader.Get(ctx, key, vm); err != nil {
+		return fmt.Errorf("failed to get VirtualMachine: %w", err)
 	}
 
-	return nil, checkPeerMigratable(vm)
+	if err := commonvm.PeerMigrationLockError(ctx, v.client, vm); err != nil {
+		return err
+	}
+
+	return checkPeerMigratable(vm)
 }
 
 // checkPeerMigrationType refuses projectPeerName on an operation that does not move the VM to a peer: the
@@ -129,13 +139,29 @@ func checkPeerMigratable(vm *v1alpha2.VirtualMachine) error {
 // lockedVMValidator refuses operations on a VM that moves to a peer cluster or is being received from
 // one: the move owns the VM until it ends, and the other operations would race with it.
 type lockedVMValidator struct {
-	client client.Client
+	client    client.Client
+	apiReader client.Reader
 }
 
 func (v *lockedVMValidator) ValidateCreate(ctx context.Context, vmop *v1alpha2.VirtualMachineOperation) (admission.Warnings, error) {
+	if commonvmop.PeerName(vmop) != "" && vmop.Spec.Type == v1alpha2.VMOPTypeMigrate {
+		// The peer migration validator checks the lock and phase on the same VM.
+		return nil, nil
+	}
+
+	key := types.NamespacedName{Name: vmop.Spec.VirtualMachine, Namespace: vmop.Namespace}
+
 	vm := &v1alpha2.VirtualMachine{}
-	if err := v.client.Get(ctx, types.NamespacedName{Name: vmop.Spec.VirtualMachine, Namespace: vmop.Namespace}, vm); err != nil {
+	if err := v.client.Get(ctx, key, vm); err != nil {
 		return nil, client.IgnoreNotFound(err)
+	}
+
+	if commonvm.IsReceivingFromPeer(vm) {
+		// Completed can reach the caller before the cache observes the unlocked VM.
+		vm = &v1alpha2.VirtualMachine{}
+		if err := v.apiReader.Get(ctx, key, vm); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
 	}
 
 	return nil, commonvm.PeerMigrationLockError(ctx, v.client, vm)

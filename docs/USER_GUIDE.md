@@ -3157,7 +3157,7 @@ To cancel a move, delete the [VirtualMachineOperation](cr.html#virtualmachineope
 
 #### Returning a VM to the source site
 
-To return a VM, start a move in the opposite direction from the destination site. At this time, the source site must not have VMs and disks with the same names, and the IP address of the VM must be free there.
+To return a VM, wait until the original move reaches the `Completed` phase. Then start a move in the opposite direction from the destination site. At this time, the source site must not have VMs and disks with the same names, and the IP address of the VM must be free there.
 
 After the move, the source site releases the IP address that the VM got automatically, and another VM can get this address. To keep the address for the VM, set it in advance with a [VirtualMachineIPAddress](cr.html#virtualmachineipaddress) resource. This resource stays on the source site after the move and keeps the address, and the platform uses it again when the VM returns.
 

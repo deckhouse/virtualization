@@ -96,7 +96,7 @@ func SetupController(
 
 	if err := builder.WebhookManagedBy(mgr).
 		For(&v1alpha2.VirtualMachineOperation{}).
-		WithValidator(NewValidator(mgr.GetClient(), peers, log)).
+		WithValidator(NewValidator(mgr.GetClient(), mgr.GetAPIReader(), peers, log)).
 		Complete(); err != nil {
 		return err
 	}

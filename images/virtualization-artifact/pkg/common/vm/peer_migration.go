@@ -67,14 +67,23 @@ func PeerMigrationLockError(ctx context.Context, c client.Client, v *v1alpha2.Vi
 		return errors.New("the virtual machine is being migrated to a peer cluster. Cancel the migration by deleting the VirtualMachineOperation first")
 	}
 
-	received := slices.ContainsFunc(v.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
-		return ref.Kind == intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiverKind
-	})
-	if received || meta.IsStatusConditionTrue(v.Status.Conditions, vmcondition.TypeReceivingFromPeer.String()) {
+	if IsReceivingFromPeer(v) {
 		return errors.New("the virtual machine is being migrated from a peer cluster and cannot be changed until the migration completes")
 	}
 
 	return nil
+}
+
+// IsReceivingFromPeer reports whether either incoming migration lock is present on the VM.
+func IsReceivingFromPeer(vm *v1alpha2.VirtualMachine) bool {
+	if vm == nil {
+		return false
+	}
+
+	return meta.IsStatusConditionTrue(vm.Status.Conditions, vmcondition.TypeReceivingFromPeer.String()) ||
+		slices.ContainsFunc(vm.GetOwnerReferences(), func(ref metav1.OwnerReference) bool {
+			return ref.Kind == intvirtv1alpha1.InternalVirtualizationVirtualMachineReceiverKind
+		})
 }
 
 // PeerMigrationLockErrorForDisk returns an error if any VirtualMachine that references the named

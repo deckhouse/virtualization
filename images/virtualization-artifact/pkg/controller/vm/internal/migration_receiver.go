@@ -597,6 +597,13 @@ func (h *SyncKvvmHandler) confirmReceivedVMRunning(ctx context.Context, s state.
 		return nil
 	}
 
+	// The source can complete as soon as it sees Running. Wait for the VM watch
+	// to observe the phase and the cleared lock used by migration admission.
+	vm := s.VirtualMachine().Current()
+	if vm.Status.Phase != v1alpha2.MachineRunning || commonvm.IsReceivingFromPeer(vm) {
+		return nil
+	}
+
 	return peering.PatchReceiverStatus(ctx, h.client, r, func(st *intvirtv1alpha1.VirtualMachineReceiverStatus) {
 		st.ReceiverStarted = true
 		st.Phase = intvirtv1alpha1.ReceiverRunning

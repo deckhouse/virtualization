@@ -17,12 +17,17 @@ limitations under the License.
 package vmop
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/testutil"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmcondition"
+	intvirt "github.com/deckhouse/virtualization/api/internalvirtualization/v1alpha1"
 )
 
 var _ = Describe("checkPeerMigratable", func() {
@@ -122,4 +127,83 @@ var _ = Describe("checkPeerMigrationType", func() {
 	It("refuses projectPeerName for Evict", func() {
 		Expect(checkPeerMigrationType(vmop(v1alpha2.VMOPTypeEvict, "cluster-b"))).NotTo(Succeed())
 	})
+})
+
+var _ = Describe("VM state checks for migration admission", func() {
+	withCondition := func(vm *v1alpha2.VirtualMachine) {
+		vm.Status.Conditions = []metav1.Condition{
+			{Type: vmcondition.TypeReceivingFromPeer.String(), Status: metav1.ConditionTrue},
+		}
+	}
+	withOwner := func(vm *v1alpha2.VirtualMachine) {
+		vm.OwnerReferences = []metav1.OwnerReference{{Kind: intvirt.InternalVirtualizationVirtualMachineReceiverKind}}
+	}
+
+	newVM := func(phase v1alpha2.MachinePhase) *v1alpha2.VirtualMachine {
+		return &v1alpha2.VirtualMachine{
+			ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "project"},
+			Status:     v1alpha2.VirtualMachineStatus{Phase: phase},
+		}
+	}
+
+	DescribeTable("rechecks an incoming lock before rejecting an ordinary operation", func(setLock func(*v1alpha2.VirtualMachine), locked bool) {
+		cachedVM := newVM(v1alpha2.MachineMigrating)
+		setLock(cachedVM)
+
+		currentVM := newVM(v1alpha2.MachineRunning)
+
+		if locked {
+			setLock(currentVM)
+		}
+
+		cache, err := testutil.NewFakeClientWithObjects(cachedVM)
+		Expect(err).NotTo(HaveOccurred())
+		api, err := testutil.NewFakeClientWithObjects(currentVM)
+		Expect(err).NotTo(HaveOccurred())
+
+		validator := &lockedVMValidator{client: cache, apiReader: api}
+		op := &v1alpha2.VirtualMachineOperation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: cachedVM.Namespace},
+			Spec:       v1alpha2.VirtualMachineOperationSpec{VirtualMachine: cachedVM.Name, Type: v1alpha2.VMOPTypeMigrate},
+		}
+
+		_, err = validator.ValidateCreate(context.Background(), op)
+		if locked {
+			Expect(err).To(MatchError(ContainSubstring("the virtual machine is being migrated from a peer cluster")))
+		} else {
+			Expect(err).NotTo(HaveOccurred())
+		}
+	},
+		Entry("accepts the operation after the condition clears", withCondition, false),
+		Entry("rejects the operation while the condition is true", withCondition, true),
+		Entry("accepts the operation after the owner reference clears", withOwner, false),
+		Entry("rejects the operation while the owner reference exists", withOwner, true),
+	)
+
+	DescribeTable("checks the phase and the lock of a peer migration on the current VM", func(phase v1alpha2.MachinePhase, setLock func(*v1alpha2.VirtualMachine), denial string) {
+		cachedVM := newVM(v1alpha2.MachineMigrating)
+		withCondition(cachedVM)
+
+		currentVM := newVM(phase)
+		setLock(currentVM)
+
+		cache, err := testutil.NewFakeClientWithObjects(cachedVM)
+		Expect(err).NotTo(HaveOccurred())
+		api, err := testutil.NewFakeClientWithObjects(currentVM)
+		Expect(err).NotTo(HaveOccurred())
+
+		validator := &peerMigrationValidator{client: cache, apiReader: api}
+
+		err = validator.validateVM(context.Background(), client.ObjectKeyFromObject(currentVM))
+		if denial == "" {
+			Expect(err).NotTo(HaveOccurred())
+		} else {
+			Expect(err).To(MatchError(ContainSubstring(denial)))
+		}
+	},
+		Entry("accepts a running and unlocked VM while the cache shows it migrating", v1alpha2.MachineRunning, func(*v1alpha2.VirtualMachine) {}, ""),
+		Entry("rejects a VM that is still starting", v1alpha2.MachineStarting, func(*v1alpha2.VirtualMachine) {}, "only a running virtual machine"),
+		Entry("rejects a running VM with an incoming migration condition", v1alpha2.MachineRunning, withCondition, "being migrated from a peer cluster"),
+		Entry("rejects a running VM with a receive request owner", v1alpha2.MachineRunning, withOwner, "being migrated from a peer cluster"),
+	)
 })

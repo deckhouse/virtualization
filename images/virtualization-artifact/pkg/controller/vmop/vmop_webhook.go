@@ -37,16 +37,16 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
 
-func NewValidator(c client.Client, peers pairedPeers, log *log.Logger) admission.CustomValidator {
+func NewValidator(c client.Client, apiReader client.Reader, peers pairedPeers, log *log.Logger) admission.CustomValidator {
 	return validator.NewValidator[*v1alpha2.VirtualMachineOperation](log.
 		With("controller", "vmop-controller").
 		With("webhook", "validation"),
 	).WithCreateValidators(
 		&nodeSelectorValidator{},
 		&localStorageMigrationValidator{client: c},
-		&lockedVMValidator{client: c},
+		&lockedVMValidator{client: c, apiReader: apiReader},
 		&activeVMOPValidator{client: c},
-		&peerMigrationValidator{client: c, peers: peers},
+		&peerMigrationValidator{client: c, apiReader: apiReader, peers: peers},
 	)
 }
 
