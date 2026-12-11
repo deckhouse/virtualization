@@ -350,7 +350,7 @@ func (h *LifeCycleHandler) checkVMPodVolumeErrors(ctx context.Context, vm *v1alp
 	err := h.client.List(ctx, &launcherPods, &client.ListOptions{
 		Namespace: vm.Namespace,
 		LabelSelector: labels.SelectorFromSet(map[string]string{
-			virtv1.VirtualMachineNameLabel: vm.Name,
+			virtv1.DeprecatedVirtualMachineNameLabel: vm.Name,
 		}),
 	})
 	if err != nil {

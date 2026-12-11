@@ -19,7 +19,6 @@ package kvbuilder
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	virtv1 "kubevirt.io/api/core/v1"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
@@ -180,8 +179,8 @@ var _ = Describe("setNetwork with UnderlayNetwork entries", func() {
 		Expect(templateSpec.Domain.Devices.HostDevices).To(HaveLen(1))
 		dev := templateSpec.Domain.Devices.HostDevices[0]
 		Expect(dev.Name).To(Equal("un-fast"))
-		Expect(*dev.ClaimName).To(Equal("un-fast"))
-		Expect(*dev.RequestName).To(Equal("nic"))
+		Expect(dev.ClaimName).To(Equal("un-fast"))
+		Expect(dev.RequestName).To(Equal("nic"))
 	})
 
 	It("removes the claim and the host device when the entry is gone", func() {
@@ -196,8 +195,8 @@ var _ = Describe("setNetwork with UnderlayNetwork entries", func() {
 
 	It("keeps claims and host devices it does not own", func() {
 		kvvm := newKVVM()
-		kvvm.Resource.Spec.Template.Spec.ResourceClaims = []virtv1.ResourceClaim{
-			{PodResourceClaim: corev1.PodResourceClaim{Name: "gpu-claim"}},
+		kvvm.Resource.Spec.Template.Spec.ResourceClaims = []virtv1.VirtualMachineInstanceResourceClaim{
+			{Name: "gpu-claim"},
 		}
 		kvvm.Resource.Spec.Template.Spec.Domain.Devices.HostDevices = []virtv1.HostDevice{
 			{Name: "gpu-dev"},

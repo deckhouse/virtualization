@@ -50,21 +50,6 @@ spec:
 - CPUManager
 - Sidecar
 - VolumeSnapshotDataSource
-{{/*
-Even though these feature gates are enabled by default in KubeVirt 1.6.2, they still must not be removed from the config:
-- VMLiveUpdateFeatures
-- VolumeMigration
-- VolumesUpdateStrategy
-
-When rolling from KubeVirt 1.3.1 to KubeVirt 1.6.2, the config is updated first,
-and only after some significant time is the virt-controller updated.
-That is, the old version of virt-controller runs with the new config for a fairly long time.
-It is important for the old version of virt-controller to see these feature gates in the new configuration,
-because its business logic does not yet have their default behavior implemented.
-*/}}
-- VMLiveUpdateFeatures
-- VolumeMigration
-- VolumesUpdateStrategy
 - HostDevicesWithDRA
 - HostDevices
 - HotplugHostDevicesWithDRA # custom feature gate - added in our KubeVirt fork, not present in upstream
@@ -76,6 +61,23 @@ because its business logic does not yet have their default behavior implemented.
 {{- if has "HotplugCPUAndMemoryWithInPlaceResize" (.Values.virtualization.internal | dig "moduleConfig" "featureGates" list) }}
 - InPlaceResize # custom feature gate - added in our KubeVirt fork, not present in upstream
 {{- end }}
+{{- end -}}
+
+{{- define "kubevirt.disabledFeatureGates" -}}
+{{/* Disable default features not adopted yet. */}}
+- DeclarativeHotplugVolumes # the module hotplugs volumes through the addvolume subresource
+- ExternalNetResourceInjection
+- ImageVolume
+- KubevirtSeccompProfile
+- LibvirtHooksServerAndClient
+- NodeRestriction
+- OptOutRoleAggregation
+- PasstBinding
+- PodSecondaryInterfaceNamingUpgrade
+- RebootPolicy
+- Template
+- VmiMemoryOverheadReport
+- WorkloadEncryptionSEV
 {{- end -}}
 
 {{- define "kubevirt.delve_strategic_patch" -}}

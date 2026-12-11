@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
@@ -58,7 +57,7 @@ func (b *KVVM) SetGPUDevices(vmName string, devices []v1alpha2.GPUDeviceSpec) {
 
 	b.Resource.Spec.Template.Spec.ResourceClaims = slices.DeleteFunc(
 		b.Resource.Spec.Template.Spec.ResourceClaims,
-		func(claim virtv1.ResourceClaim) bool {
+		func(claim virtv1.VirtualMachineInstanceResourceClaim) bool {
 			return strings.HasPrefix(claim.Name, GPUNamePrefix) &&
 				claim.ResourceClaimTemplateName != nil &&
 				IsGPUResourceClaimTemplateName(vmName, *claim.ResourceClaimTemplateName)
@@ -73,17 +72,15 @@ func (b *KVVM) SetGPUDevices(vmName string, devices []v1alpha2.GPUDeviceSpec) {
 
 	for index := range devices {
 		claimName := GPUResourceClaimName(index)
-		b.Resource.Spec.Template.Spec.ResourceClaims = append(b.Resource.Spec.Template.Spec.ResourceClaims, virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{
-				Name:                      claimName,
-				ResourceClaimTemplateName: ptr.To(GPUResourceClaimTemplateName(vmName, index)),
-			},
+		b.Resource.Spec.Template.Spec.ResourceClaims = append(b.Resource.Spec.Template.Spec.ResourceClaims, virtv1.VirtualMachineInstanceResourceClaim{
+			Name:                      claimName,
+			ResourceClaimTemplateName: ptr.To(GPUResourceClaimTemplateName(vmName, index)),
 		})
 		b.Resource.Spec.Template.Spec.Domain.Devices.GPUs = append(b.Resource.Spec.Template.Spec.Domain.Devices.GPUs, virtv1.GPU{
 			Name: claimName,
 			ClaimRequest: &virtv1.ClaimRequest{
-				ClaimName:   ptr.To(claimName),
-				RequestName: ptr.To(claimName),
+				ClaimName:   claimName,
+				RequestName: claimName,
 			},
 		})
 	}

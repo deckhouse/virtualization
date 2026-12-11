@@ -29,6 +29,10 @@ spec:
           regex: 'kubevirt_vmi_non_evictable'
           sourceLabels:
             - __name__
+        - action: drop
+          regex: 'kubevirt_(vmi_gpu_info|vmi_sync_total|vm_labels|virt_api_ready_status|virt_handler_ready_status)'
+          sourceLabels:
+            - __name__
         # add / drop labels ========================================================================
         # storage ----------------------------------------------------------------------------------
         # get device label value without cvi, vi, vd prefixes and create new label block_device_name
@@ -192,6 +196,24 @@ spec:
             - __name__
           targetLabel: __name__
         # other vm metrics -------------------------------------------------------------------------
+        # KubeVirt 1.7 renamed kubevirt_vmi_migration_disk_transfer_rate_bytes to
+        # kubevirt_vmi_migration_memory_transfer_rate_bytes (the old name was wrong: it is the
+        # memory transfer rate). Keep the public name the dashboards and alerts already use.
+        - action: replace
+          regex: kubevirt_vmi_migration_memory_transfer_rate_bytes
+          replacement: d8_virtualization_virtualmachine_migration_disk_transfer_rate_bytes
+          sourceLabels:
+            - __name__
+          targetLabel: __name__
+        # KubeVirt 1.8 renamed kubevirt_vmi_migration_data_total_bytes to
+        # kubevirt_vmi_migration_data_bytes_total and left the old name only as a recording rule,
+        # which this scrape never sees. Keep the public name the dashboards already use.
+        - action: replace
+          regex: kubevirt_vmi_migration_data_bytes_total
+          replacement: d8_virtualization_virtualmachine_migration_data_total_bytes
+          sourceLabels:
+            - __name__
+          targetLabel: __name__
         # The migration status metrics below are upstream KubeVirt metrics about the VMI and the
         # VMIM: they carry a single node label that means the source node during the migration and
         # the target node after it, and vmi/vmim instead of the resource names of the module. The

@@ -638,7 +638,7 @@ var _ = Describe("syncMigrationReceiver", func() {
 			pod := &corev1.Pod{
 				ObjectMeta: metav1.ObjectMeta{
 					Name: "receiver-launcher", Namespace: vm.Namespace, UID: "launcher-uid",
-					Labels:          map[string]string{virtv1.VirtualMachineNameLabel: vm.Name, virtv1.CreatedByLabel: string(kvvmi.UID)},
+					Labels:          map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vm.Name, virtv1.CreatedByLabel: string(kvvmi.UID)},
 					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(kvvmi, virtv1.GroupVersion.WithKind("VirtualMachineInstance"))},
 				},
 				Spec:   corev1.PodSpec{NodeName: "target-node"},

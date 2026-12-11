@@ -401,6 +401,10 @@ spec:
                                   description: DiskID provides id of a disk to be
                                     imported
                                   type: string
+                                insecureSkipVerify:
+                                  description: InsecureSkipVerify is a flag to skip
+                                    certificate verification
+                                  type: boolean
                                 secretRef:
                                   description: SecretRef provides the secret reference
                                     needed to access the ovirt-engine
@@ -438,6 +442,15 @@ spec:
                                   description: ImageStream is the name of image stream
                                     for import
                                   type: string
+                                platform:
+                                  description: Platform describes the minimum runtime
+                                    requirements of the image
+                                  properties:
+                                    architecture:
+                                      description: Architecture specifies the image
+                                        target CPU architecture
+                                      type: string
+                                  type: object
                                 pullMethod:
                                   description: PullMethod can be either "pod" (default
                                     import), or "node" (node docker cache based import)
@@ -495,6 +508,11 @@ spec:
                                 backingFile:
                                   description: BackingFile is the path to the virtual
                                     hard disk to migrate from vCenter/ESXi
+                                  type: string
+                                extraArgs:
+                                  description: ExtraArgs is a reference to a ConfigMap
+                                    containing extra arguments to pass directly to
+                                    the VDDK library
                                   type: string
                                 initImageURL:
                                   description: InitImageURL is an optional URL to
@@ -611,34 +629,6 @@ spec:
                                 Resources represents the minimum resources the volume should have.
                                 More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#resources
                               properties:
-                                claims:
-                                  description: |-
-                                    Claims lists the names of resources, defined in spec.resourceClaims,
-                                    that are used by this container.
-
-
-                                    This is an alpha field and requires enabling the
-                                    DynamicResourceAllocation feature gate.
-
-
-                                    This field is immutable. It can only be set for containers.
-                                  items:
-                                    description: ResourceClaim references one entry
-                                      in PodSpec.ResourceClaims.
-                                    properties:
-                                      name:
-                                        description: |-
-                                          Name must match the name of one entry in pod.spec.resourceClaims of
-                                          the Pod where this field is used. It makes that resource available
-                                          inside a container.
-                                        type: string
-                                    required:
-                                    - name
-                                    type: object
-                                  type: array
-                                  x-kubernetes-list-map-keys:
-                                  - name
-                                  x-kubernetes-list-type: map
                                 limits:
                                   additionalProperties:
                                     anyOf:
@@ -807,6 +797,12 @@ spec:
                 description: |-
                   Running state indicates the requested running state of the VirtualMachineInstance
                   mutually exclusive with Running
+                  Following are allowed values:
+                  - "Always": VMI should always be running.
+                  - "Halted": VMI should never be running.
+                  - "Manual": VMI can be started/stopped using API endpoints.
+                  - "RerunOnFailure": VMI will initially be running and restarted if a failure occurs, but will not be restarted upon successful completion.
+                  - "Once": VMI will run once and not be restarted upon completion regardless if the completion is of phase Failure or Success.
                 type: string
               running:
                 description: |-
@@ -1977,9 +1973,9 @@ spec:
                                         type: boolean
                                     type: object
                                   kvm:
-                                    description: "KVM \t(KVM clock) - lets guests
-                                      read the host’s wall clock time (paravirtualized).
-                                      For linux guests."
+                                    description: "KVM \t(KVM clock) - lets guests\
+                                      \ read the host’s wall clock time (paravirtualized).\
+                                      \ For linux guests."
                                     properties:
                                       present:
                                         description: |-
@@ -2192,13 +2188,12 @@ spec:
                                             the desired logical and physical block
                                             size for a VM disk.
                                           properties:
+                                            discardGranularity:
+                                              type: integer
                                             logical:
                                               type: integer
                                             physical:
                                               type: integer
-                                          required:
-                                          - logical
-                                          - physical
                                           type: object
                                         matchVolume:
                                           description: Represents if a feature is
@@ -2248,6 +2243,11 @@ spec:
                                             Defaults to closed.
                                           type: string
                                       type: object
+                                    changedBlockTracking:
+                                      description: |-
+                                        ChangedBlockTracking indicates this disk should have CBT option
+                                        Defaults to false.
+                                      type: boolean
                                     dedicatedIOThread:
                                       description: |-
                                         dedicatedIOThread indicates this disk should have an exclusive IO Thread.
@@ -2354,22 +2354,29 @@ spec:
                                   properties:
                                     claimName:
                                       description: |-
-                                        Must be provided from `vmi.spec.resourceClaims[].name` where this
-                                        device is allocated.
+                                        ClaimName references the name of an entry in the
+                                        VMI's spec.resourceClaims[] array. The referenced
+                                        entry may use either resourceClaimName or
+                                        resourceClaimTemplateName.
                                       type: string
                                     deviceName:
-                                      description: Name of the device provisioned by device plugins.
+                                      description: Name of the device provisioned
+                                        by device plugins.
                                       type: string
                                     name:
-                                      description: Name of the GPU device as exposed by a device plugin.
+                                      description: Name of the GPU device as exposed
+                                        by a device plugin.
                                       type: string
                                     requestName:
                                       description: |-
-                                        Must be provided from `resourceClaim.spec.devices.requests[].name` where this
-                                        device is requested.
+                                        RequestName specifies which request from the
+                                        ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                        claim request corresponds to.
                                       type: string
                                     tag:
-                                      description: If specified, the virtual network interface address and its tag will be provided to the guest via config drive.
+                                      description: If specified, the virtual network
+                                        interface address and its tag will be provided
+                                        to the guest via config drive.
                                       type: string
                                     virtualGPUOptions:
                                       properties:
@@ -2405,21 +2412,27 @@ spec:
                                   properties:
                                     claimName:
                                       description: |-
-                                        Must be provided from `vmi.spec.resourceClaims[].name` where this
-                                        device is allocated.
+                                        ClaimName references the name of an entry in the
+                                        VMI's spec.resourceClaims[] array. The referenced
+                                        entry may use either resourceClaimName or
+                                        resourceClaimTemplateName.
                                       type: string
                                     deviceName:
-                                      description: Name of the device provisioned by device plugins.
+                                      description: Name of the device provisioned
+                                        by device plugins.
                                       type: string
                                     name:
                                       type: string
                                     requestName:
                                       description: |-
-                                        Must be provided from `resourceClaim.spec.devices.requests[].name` where this
-                                        device is requested.
+                                        RequestName specifies which request from the
+                                        ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                        claim request corresponds to.
                                       type: string
                                     tag:
-                                      description: If specified, the virtual network interface address and its tag will be provided to the guest via config drive.
+                                      description: If specified, the virtual network
+                                        interface address and its tag will be provided
+                                        to the guest via config drive.
                                       type: string
                                   required:
                                   - name
@@ -2558,15 +2571,54 @@ spec:
                                         please refer to Kubevirt user guide for alternatives.
                                         Deprecated: Removed in v1.3
                                       type: object
+                                    passtBinding:
+                                      description: InterfacePasstBinding connects
+                                        to a given network using passt usermode networking.
+                                      type: object
                                     pciAddress:
                                       description: 'If specified, the virtual network
                                         interface will be placed on the guests pci
                                         address with the specified PCI address. For
                                         example: 0000:81:01.10'
                                       type: string
+                                    portRanges:
+                                      description: |-
+                                        List of port ranges to be forwarded to the virtual machine.
+                                        Mutually exclusive with ports. Only supported on masquerade interfaces.
+                                        This feature is in Alpha.
+                                      items:
+                                        description: |-
+                                          PortRange represents a range of ports to be forwarded to the virtual machine.
+                                          All fields are mandatory.
+                                        properties:
+                                          end:
+                                            description: |-
+                                              Last port of the range to expose for the virtual machine.
+                                              This must be a valid port number, 0 < x < 65536.
+                                              Must be greater than or equal to start.
+                                            format: int32
+                                            type: integer
+                                          protocol:
+                                            description: Required. Must be UDP or
+                                              TCP.
+                                            type: string
+                                          start:
+                                            description: |-
+                                              First port of the range to expose for the virtual machine.
+                                              This must be a valid port number, 0 < x < 65536.
+                                            format: int32
+                                            type: integer
+                                        required:
+                                        - end
+                                        - protocol
+                                        - start
+                                        type: object
+                                      type: array
+                                      x-kubernetes-list-type: atomic
                                     ports:
-                                      description: List of ports to be forwarded to
-                                        the virtual machine.
+                                      description: |-
+                                        List of ports to be forwarded to the virtual machine.
+                                        Mutually exclusive with portRanges.
                                       items:
                                         description: |-
                                           Port represents a port to expose from the virtual machine.
@@ -2614,7 +2666,9 @@ spec:
                                         An empty value functions as 'up'.
                                       type: string
                                     tag:
-                                      description: If specified, the virtual network interface address and its tag will be provided to the guest via config drive.
+                                      description: If specified, the virtual network
+                                        interface address and its tag will be provided
+                                        to the guest via config drive.
                                       type: string
                                   required:
                                   - name
@@ -2637,7 +2691,8 @@ spec:
                                   guest CPUs.
                                 type: boolean
                               panicDevices:
-                                description: Provides additional crash information when a guest crashes.
+                                description: Provides additional crash information
+                                  when a guest crashes.
                                 items:
                                   properties:
                                     model:
@@ -2678,8 +2733,8 @@ spec:
                                     type: boolean
                                   persistent:
                                     description: |-
-                                      Indicates whether the state of the TPM device should be kept across reboots.
-                                      Defaults to false.
+                                      Persistent indicates the state of the TPM device should be kept across reboots
+                                      Defaults to false
                                     type: boolean
                                 type: object
                               useVirtioTransitional:
@@ -2702,7 +2757,8 @@ spec:
                                   which can be added to the vmi.
                                 properties:
                                   diag288:
-                                    description: diag288 watchdog device specific to s390x architecture.
+                                    description: diag288 watchdog device specific
+                                      to s390x architecture.
                                     properties:
                                       action:
                                         description: |-
@@ -2878,6 +2934,9 @@ spec:
                                             type: boolean
                                         type: object
                                       enabled:
+                                        description: |-
+                                          Enabled determines if the feature should be enabled or disabled on the guest.
+                                          Defaults to true.
                                         type: boolean
                                     type: object
                                   tlbflush:
@@ -2885,11 +2944,33 @@ spec:
                                       TLBFlush improves performances in overcommited environments. Requires vpindex.
                                       Defaults to the machine type setting.
                                     properties:
+                                      direct:
+                                        description: |-
+                                          Direct allows sending the TLB flush command directly to the hypervisor.
+                                          It can be useful to optimize performance in nested virtualization cases, such as Windows VBS.
+                                        properties:
+                                          enabled:
+                                            description: |-
+                                              Enabled determines if the feature should be enabled or disabled on the guest.
+                                              Defaults to true.
+                                            type: boolean
+                                        type: object
                                       enabled:
                                         description: |-
                                           Enabled determines if the feature should be enabled or disabled on the guest.
                                           Defaults to true.
                                         type: boolean
+                                      extended:
+                                        description: Extended allows the guest to
+                                          execute partial TLB flushes. It can be helpful
+                                          for general purpose workloads.
+                                        properties:
+                                          enabled:
+                                            description: |-
+                                              Enabled determines if the feature should be enabled or disabled on the guest.
+                                              Defaults to true.
+                                            type: boolean
+                                        type: object
                                     type: object
                                   vapic:
                                     description: |-
@@ -3027,7 +3108,7 @@ spec:
                                 properties:
                                   container:
                                     description: Container defines the container that
-                                      containes kernel artifacts
+                                      contains kernel artifacts
                                     properties:
                                       image:
                                         description: Image that contains initrd /
@@ -3075,7 +3156,8 @@ spec:
                             description: IOThreads specifies the IOThreads options.
                             properties:
                               supplementalPoolThreadCount:
-                                description: Number of IO threads allocated for the supplementalPool policy.
+                                description: Number of IO threads allocated for the
+                                  supplementalPool policy.
                                 format: int32
                                 type: integer
                             type: object
@@ -3113,6 +3195,13 @@ spec:
                                   session:
                                     description: Base64 encoded session blob.
                                     type: string
+                                type: object
+                              snp:
+                                description: AMD SEV-SNP flags defined by the SEV-SNP
+                                  specifications.
+                                type: object
+                              tdx:
+                                description: Intel Trust Domain Extensions (TDX).
                                 type: object
                             type: object
                           machine:
@@ -3155,7 +3244,46 @@ spec:
                                   The delta between MaxGuest and Guest is the amount of memory that can be hot(un)plugged.
                                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                                 x-kubernetes-int-or-string: true
+                              reservedOverhead:
+                                description: |-
+                                  ReservedOverhead configures the memory overhead applied to a VM
+                                  and its characteristics.
+                                properties:
+                                  addedOverhead:
+                                    anyOf:
+                                    - type: integer
+                                    - type: string
+                                    description: |-
+                                      AddedOverhead determines the memory overhead that will be reserved
+                                      for the VM. It increases the virt-launcher pod memory limit.
+                                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                    x-kubernetes-int-or-string: true
+                                  memLock:
+                                    description: |-
+                                      RequiresLock determines whether the VM's and its overhead memory
+                                      need to be locked or not. It is a common practice to enable this
+                                      if vDPA, VFIO or any other specialized hardware that depends on
+                                      DMA is being used by the VM.
+                                      False - (Default) memory lock RLimits are not modified.
+                                      True - Memory lock RLimits will be updated to consider VM memory
+                                             size and memory overhead
+                                    enum:
+                                    - NotRequired
+                                    - Required
+                                    type: string
+                                type: object
                             type: object
+                          rebootPolicy:
+                            description: |-
+                              RebootPolicy specifies how the guest should behave on reboot.
+                              Reboot (default): The guest is allowed to reboot silently.
+                              Terminate: The VMI will be terminated on guest reboot, allowing
+                              higher level controllers (such as the VM controller) to recreate
+                              the VMI with any updated configuration such as boot order changes.
+                            enum:
+                            - Reboot
+                            - Terminate
+                            type: string
                           resources:
                             description: Resources describes the Compute Resources
                               required by this vmi.
@@ -3238,8 +3366,14 @@ spec:
                             format: int32
                             type: integer
                           guestAgentPing:
-                            description: GuestAgentPing contacts the qemu-guest-agent
-                              for availability checks.
+                            description: |-
+                              GuestAgentPing contacts the qemu-guest-agent for availability checks.
+                              Probe failures are automatically suppressed when the guest agent is
+                              unreachable for a non-fault reason: during live migration (guest paused
+                              on one pod while memory is transferred) and whenever the VM is paused
+                              for an intentional or transient reason such as a user pause, snapshot,
+                              save, or dump. Failures are not suppressed when the VM is paused due to
+                              a fault (IO error, crash, or postcopy failure).
                             type: object
                           httpGet:
                             description: HTTPGet specifies the http request to perform.
@@ -3385,6 +3519,28 @@ spec:
                                     Default 10.0.2.0/24 if not specified.
                                   type: string
                               type: object
+                            resourceClaim:
+                              description: |-
+                                ResourceClaim represents a network resource requested
+                                via a VMI spec.resourceClaims[] entry, backed by either a
+                                Kubernetes ResourceClaim or ResourceClaimTemplate.
+                                This field should only be configured if the NetworkDevicesWithDRA feature-gate is enabled.
+                                This feature is in alpha.
+                              properties:
+                                claimName:
+                                  description: |-
+                                    ClaimName references the name of an entry in the
+                                    VMI's spec.resourceClaims[] array. The referenced
+                                    entry may use either resourceClaimName or
+                                    resourceClaimTemplateName.
+                                  type: string
+                                requestName:
+                                  description: |-
+                                    RequestName specifies which request from the
+                                    ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                    claim request corresponds to.
+                                  type: string
+                              type: object
                           required:
                           - name
                           type: object
@@ -3436,8 +3592,14 @@ spec:
                             format: int32
                             type: integer
                           guestAgentPing:
-                            description: GuestAgentPing contacts the qemu-guest-agent
-                              for availability checks.
+                            description: |-
+                              GuestAgentPing contacts the qemu-guest-agent for availability checks.
+                              Probe failures are automatically suppressed when the guest agent is
+                              unreachable for a non-fault reason: during live migration (guest paused
+                              on one pod while memory is transferred) and whenever the VM is paused
+                              for an intentional or transient reason such as a user pause, snapshot,
+                              save, or dump. Failures are not suppressed when the VM is paused due to
+                              a fault (IO error, crash, or postcopy failure).
                             type: object
                           httpGet:
                             description: HTTPGet specifies the http request to perform.
@@ -3541,49 +3703,51 @@ spec:
                         type: object
                       resourceClaims:
                         description: |-
-                          Defines which ResourceClaims must be allocated and reserved before the VMI,
-                          hence the `virt-launcher` pod is allowed to start. The resources will be made available to the domain
-                          which consumes them by name.
+                          ResourceClaims define which ResourceClaims must be allocated
+                          and reserved before the VMI, hence virt-launcher pod is allowed to start. The resources
+                          will be made available to the domain which consumes them
+                          by name.
 
-                          This is an alpha field and requires enabling the `DynamicResourceAllocation` feature gate in Kubernetes.
-                          See https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/
-                          This field should only be configured if one of the feature gates `GPUsWithDRA` or `HostDevicesWithDRA` is enabled.
+                          This is an alpha field and requires enabling the
+                          DynamicResourceAllocation feature gate in kubernetes
+                           https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/
+                          This field should only be configured if one of the feature-gates GPUsWithDRA, HostDevicesWithDRA,
+                          or NetworkDevicesWithDRA is enabled.
                           This feature is in alpha.
                         items:
-                          description: |-
-                            References exactly one ResourceClaim, either directly
-                            or by naming a ResourceClaimTemplate which is then turned into a ResourceClaim
-                            for the pod.
-
-                            Adds a name that uniquely identifies the ResourceClaim inside the Pod.
-                            Containers that need access to the ResourceClaim reference it with this name.
                           properties:
                             hotpluggable:
+                              description: |-
+                                Hotpluggable marks a claim that is attached to a running VMI through an attachment pod
+                                instead of the virt-launcher pod.
                               type: boolean
                             name:
                               description: |-
-                                Uniquely identifies this resource claim inside the pod.
-                                This must be a `DNS_LABEL`.
+                                Name uniquely identifies this resource claim inside the VMI.
+                                This field is required and must be a DNS_LABEL.
                               type: string
                             resourceClaimName:
                               description: |-
-                                Name of a ResourceClaim object in the same namespace as this pod.
+                                ResourceClaimName is the name of a ResourceClaim object in the same
+                                namespace as this VMI.
 
-                                Exactly one of `ResourceClaimName` and `ResourceClaimTemplateName` must be set.
+                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                                be set.
                               type: string
                             resourceClaimTemplateName:
                               description: |-
-                                Name of a ResourceClaimTemplate object in the same namespace as this pod.
+                                ResourceClaimTemplateName is the name of a ResourceClaimTemplate
+                                object in the same namespace as this VMI.
 
-                                The template will be used to create a new ResourceClaim, which will be bound to this pod.
-                                When this pod is deleted, the ResourceClaim will also be deleted. The pod name and resource name,
-                                along with a generated component, will be used to form a unique name for the ResourceClaim,
-                                which will be recorded in `pod.status.resourceClaimStatuses`.
+                                The template name is passed through to the generated virt-launcher Pod
+                                spec. From the Pod spec, the template is used to create a new
+                                ResourceClaim, which is bound to the virt-launcher Pod. When the
+                                virt-launcher Pod is deleted, the ResourceClaim is also deleted. The
+                                generated ResourceClaim name is unique and is recorded in
+                                pod.status.resourceClaimStatuses.
 
-                                This field is immutable and no changes will be made to the corresponding ResourceClaim
-                                by the control plane after creating the ResourceClaim.
-
-                                Exactly one of `ResourceClaimName` and `ResourceClaimTemplateName` must be set.
+                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                                be set.
                               type: string
                           required:
                           - name
@@ -3597,6 +3761,13 @@ spec:
                           If specified, the VMI will be dispatched by specified scheduler.
                           If not specified, the VMI will be dispatched by default scheduler.
                         type: string
+                      serviceAccountName:
+                        description: |-
+                          ServiceAccountName is the name of the ServiceAccount to use to run the
+                          virt-launcher pod. This sets pod.spec.serviceAccountName but does NOT
+                          automatically expose the service account token to the VM guest.
+                          To expose the token to the VM, use a serviceAccount volume.
+                        type: string
                       startStrategy:
                         description: StartStrategy can be set to "Paused" if Virtual
                           Machine should be started in paused state.
@@ -3608,7 +3779,7 @@ spec:
                           no matter if the vmi itself can pick up a hostname.
                         type: string
                       terminationGracePeriodSeconds:
-                        description: Grace period observed after signalling a VirtualMachineInstance
+                        description: Grace period observed after signaling a VirtualMachineInstance
                           to stop after which the VirtualMachineInstance is force
                           terminated.
                         format: int64
@@ -3835,6 +4006,41 @@ spec:
                         - topologyKey
                         - whenUnsatisfiable
                         x-kubernetes-list-type: map
+                      utilityVolumes:
+                        description: |-
+                          List of utility volumes that can be mounted to the vmi virt-launcher pod
+                          without having a matching disk in the domain.
+                          Used to collect data for various operational workflows.
+                        items:
+                          properties:
+                            claimName:
+                              description: |-
+                                claimName is the name of a PersistentVolumeClaim in the same namespace as the pod using this volume.
+                                More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#persistentvolumeclaims
+                              type: string
+                            name:
+                              description: |-
+                                UtilityVolume's name.
+                                Must be unique within the vmi, including regular Volumes.
+                              type: string
+                            readOnly:
+                              description: |-
+                                readOnly Will force the ReadOnly setting in VolumeMounts.
+                                Default false.
+                              type: boolean
+                            type:
+                              description: Type represents the type of the utility
+                                volume.
+                              type: string
+                          required:
+                          - claimName
+                          - name
+                          type: object
+                        maxItems: 256
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       volumes:
                         description: List of volumes that can be mounted by disks
                           belonging to the vmi.
@@ -3860,7 +4066,7 @@ spec:
                                     secret that contains config drive networkdata.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -3875,7 +4081,7 @@ spec:
                                     secret that contains config drive userdata.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -3913,7 +4119,7 @@ spec:
                                     secret that contains NoCloud networkdata.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -3928,7 +4134,7 @@ spec:
                                     secret that contains NoCloud userdata.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -3953,7 +4159,7 @@ spec:
                                 More info: https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/
                               properties:
                                 name:
-                                  default: ""
+                                  default: ''
                                   description: |-
                                     Name of the referent.
                                     This field is effectively required, but due to backwards compatibility is
@@ -3978,6 +4184,8 @@ spec:
                                 ContainerDisk references a docker image, embedding a qcow or raw disk.
                                 More info: https://kubevirt.gitbooks.io/user-guide/registry-disk.html
                               properties:
+                                hotpluggable:
+                                  type: boolean
                                 image:
                                   description: Image is the name of the image with
                                     the embedded disk.
@@ -3999,10 +4207,37 @@ spec:
                                   description: Path defines the path to disk file
                                     in the container
                                   type: string
-                                hotpluggable:
-                                  type: boolean
                               required:
                               - image
+                              type: object
+                            containerPath:
+                              description: |-
+                                ContainerPath exposes a path from the virt-launcher container to the VM via virtiofs.
+                                The path must correspond to an existing volumeMount in the compute container.
+                              properties:
+                                path:
+                                  description: |-
+                                    Path is the absolute path within the virt-launcher container to expose to the VM.
+                                    The path must correspond to an existing volumeMount in the compute container.
+                                  maxLength: 4096
+                                  type: string
+                                  x-kubernetes-validations:
+                                  - message: path must be absolute (start with '/')
+                                    rule: self.startsWith('/')
+                                  - message: path must not contain '..'
+                                    rule: '!self.contains(''..'')'
+                                readOnly:
+                                  default: true
+                                  description: |-
+                                    ReadOnly controls whether the volume is exposed as read-only to the VM.
+                                    Defaults to true. Write access is not currently supported.
+                                  type: boolean
+                                  x-kubernetes-validations:
+                                  - message: readOnly must be true, write access is
+                                      not supported
+                                    rule: self == true
+                              required:
+                              - path
                               type: object
                             dataVolume:
                               description: |-
@@ -4014,7 +4249,8 @@ spec:
                                     volume can be hotplugged and hotunplugged.
                                   type: boolean
                                 name:
-                                  description: Name of both the DataVolume and the PVC in the same namespace.
+                                  description: Name of both the DataVolume and the
+                                    PVC in the same namespace.
                                   type: string
                               required:
                               - name
@@ -4267,7 +4503,7 @@ spec:
                                     that should be attached as disk of CDROM type.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -4283,7 +4519,7 @@ spec:
                                     that should be attached as disk of CDROM type.
                                   properties:
                                     name:
-                                      default: ""
+                                      default: ''
                                       description: |-
                                         Name of the referent.
                                         This field is effectively required, but due to backwards compatibility is
@@ -4315,6 +4551,81 @@ spec:
               Status holds the current state of the controller and brief information
               about its associated VirtualMachineInstance
             properties:
+              changedBlockTracking:
+                description: ChangedBlockTracking represents the status of the changedBlockTracking
+                nullable: true
+                properties:
+                  backupStatus:
+                    description: BackupStatus represents the status of vmi backup
+                    nullable: true
+                    properties:
+                      backupMsg:
+                        description: |-
+                          BackupMsg resturns any relevant information like failure reason
+                          unfreeze failed etc...
+                        type: string
+                      backupName:
+                        description: BackupName is the name of the executed backup
+                        type: string
+                      checkpointName:
+                        description: CheckpointName is the name of the checkpoint
+                          created for the backup
+                        type: string
+                      completed:
+                        description: Completed indicates the backup completed
+                        type: boolean
+                      endTimestamp:
+                        description: EndTimestamp is the timestamp when the backup
+                          ended
+                        format: date-time
+                        type: string
+                      failed:
+                        description: Failed indicates that the backup failed
+                        type: boolean
+                      quiesceStatus:
+                        description: QuiesceStatus indicates whether filesystem freeze
+                          succeeded, failed, or was skipped.
+                        type: string
+                      startTimestamp:
+                        description: StartTimestamp is the timestamp when the backup
+                          started
+                        format: date-time
+                        type: string
+                      volumes:
+                        description: Volumes lists the volumes included in the backup
+                        items:
+                          description: BackupVolumeInfo contains information about
+                            a volume included in a backup
+                          properties:
+                            dataEndpoint:
+                              description: DataEndpoint is the URL of the endpoint
+                                for read for pull mode
+                              type: string
+                            diskTarget:
+                              description: DiskTarget is the disk target device name
+                                at backup time
+                              type: string
+                            mapEndpoint:
+                              description: MapEndpoint is the URL of the endpoint
+                                for map for pull mode
+                              type: string
+                            volumeName:
+                              description: VolumeName is the volume name from VMI
+                                spec
+                              type: string
+                          required:
+                          - diskTarget
+                          - volumeName
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                  state:
+                    description: State represents the current CBT state
+                    type: string
+                required:
+                - state
+                type: object
               conditions:
                 description: Hold the state information of the VirtualMachine and
                   its VirtualMachineInstance
@@ -4370,11 +4681,12 @@ spec:
                         type: string
                     type: object
                   inferFromVolume:
-                    description: Lists the name of a volume that should
-                      be used to infer or discover the resource.
+                    description: Lists the name of a volume that should be used to
+                      infer or discover the resource.
                     type: string
                   inferFromVolumeFailurePolicy:
-                    description: Controls what happens on failure when inferring the resource.
+                    description: Controls what happens on failure when inferring the
+                      resource.
                     type: string
                   kind:
                     description: Kind of resource.
@@ -4390,8 +4702,7 @@ spec:
                 nullable: true
                 properties:
                   claimName:
-                    description: Name of the PVC that will contain
-                      the memory dump.
+                    description: Name of the PVC that will contain the memory dump.
                     type: string
                   endTimestamp:
                     description: Time when the memory dump was completed.
@@ -4437,11 +4748,12 @@ spec:
                         type: string
                     type: object
                   inferFromVolume:
-                    description: Lists the name of a volume that should
-                      be used to infer or discover the resource.
+                    description: Lists the name of a volume that should be used to
+                      infer or discover the resource.
                     type: string
                   inferFromVolumeFailurePolicy:
-                    description: Controls what happens on failure when inferring the resource.
+                    description: Controls what happens on failure when inferring the
+                      resource.
                     type: string
                   kind:
                     description: Kind of resource.
@@ -4459,6 +4771,134 @@ spec:
                 description: Ready indicates if the virtual machine is running and
                   ready
                 type: boolean
+              resourceClaimRequests:
+                description: |-
+                  ResourceClaimRequests indicates a list of resource claims add or remove from the VMI template and
+                  hotplug on an active running VMI.
+                items:
+                  properties:
+                    addResourceClaimOptions:
+                      description: |-
+                        AddResourceClaimOptions when set indicates a resource claim should be added.
+                        The details within this field specify how to add the resource claim
+                      properties:
+                        dryRun:
+                          description: |-
+                            When present, indicates that modifications should not be
+                            persisted. An invalid or unrecognized dryRun directive will
+                            result in an error response and no further processing of the
+                            request. Valid values are:
+                            - All: all dry run stages will be processed
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        hostDevice:
+                          description: HostDevice represents the host device that
+                            will be plugged into the running VMI
+                          properties:
+                            claimName:
+                              description: |-
+                                ClaimName references the name of an entry in the
+                                VMI's spec.resourceClaims[] array. The referenced
+                                entry may use either resourceClaimName or
+                                resourceClaimTemplateName.
+                              type: string
+                            deviceName:
+                              description: DeviceName is the name of the device provisioned
+                                by device-plugins
+                              type: string
+                            name:
+                              type: string
+                            requestName:
+                              description: |-
+                                RequestName specifies which request from the
+                                ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                claim request corresponds to.
+                              type: string
+                            tag:
+                              description: If specified, the virtual network interface
+                                address and its tag will be provided to the guest
+                                via config drive
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        name:
+                          description: |-
+                            Name represents the name that will be used to map the
+                            device to the corresponding resource claim. This overrides any name
+                            that is set in the Device struct itself.
+                          type: string
+                        resourceClaim:
+                          description: ResourceClaim represents the resource claim
+                            to map to the host device
+                          properties:
+                            hotpluggable:
+                              description: |-
+                                Hotpluggable marks a claim that is attached to a running VMI through an attachment pod
+                                instead of the virt-launcher pod.
+                              type: boolean
+                            name:
+                              description: |-
+                                Name uniquely identifies this resource claim inside the VMI.
+                                This field is required and must be a DNS_LABEL.
+                              type: string
+                            resourceClaimName:
+                              description: |-
+                                ResourceClaimName is the name of a ResourceClaim object in the same
+                                namespace as this VMI.
+
+                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                                be set.
+                              type: string
+                            resourceClaimTemplateName:
+                              description: |-
+                                ResourceClaimTemplateName is the name of a ResourceClaimTemplate
+                                object in the same namespace as this VMI.
+
+                                The template name is passed through to the generated virt-launcher Pod
+                                spec. From the Pod spec, the template is used to create a new
+                                ResourceClaim, which is bound to the virt-launcher Pod. When the
+                                virt-launcher Pod is deleted, the ResourceClaim is also deleted. The
+                                generated ResourceClaim name is unique and is recorded in
+                                pod.status.resourceClaimStatuses.
+
+                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                                be set.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                      required:
+                      - hostDevice
+                      - name
+                      - resourceClaim
+                      type: object
+                    removeResourceClaimOptions:
+                      description: |-
+                        RemoveResourceClaimOptions when set indicates a resource claim should be removed.
+                        The details within this field specify how to remove the resource claim
+                      properties:
+                        dryRun:
+                          description: |-
+                            When present, indicates that modifications should not be
+                            persisted. An invalid or unrecognized dryRun directive will
+                            result in an error response and no further processing of the
+                            request. Valid values are:
+                            - All: all dry run stages will be processed
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        name:
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
               restoreInProgress:
                 description: RestoreInProgress is the name of the restore operation
                   currently executing
@@ -4537,13 +4977,12 @@ spec:
                                   description: CustomBlockSize represents the desired
                                     logical and physical block size for a VM disk.
                                   properties:
+                                    discardGranularity:
+                                      type: integer
                                     logical:
                                       type: integer
                                     physical:
                                       type: integer
-                                  required:
-                                  - logical
-                                  - physical
                                   type: object
                                 matchVolume:
                                   description: Represents if a feature is enabled
@@ -4592,6 +5031,11 @@ spec:
                                     Defaults to closed.
                                   type: string
                               type: object
+                            changedBlockTracking:
+                              description: |-
+                                ChangedBlockTracking indicates this disk should have CBT option
+                                Defaults to false.
+                              type: boolean
                             dedicatedIOThread:
                               description: |-
                                 dedicatedIOThread indicates this disk should have an exclusive IO Thread.
@@ -4685,11 +5129,12 @@ spec:
                             to map to the disk.
                           properties:
                             containerDisk:
-                              type: object
                               description: |-
                                 ContainerDisk references a docker image, embedding a qcow or raw disk.
                                 More info: https://kubevirt.gitbooks.io/user-guide/registry-disk.html
                               properties:
+                                hotpluggable:
+                                  type: boolean
                                 image:
                                   description: Image is the name of the image with
                                     the embedded disk.
@@ -4711,8 +5156,9 @@ spec:
                                   description: Path defines the path to disk file
                                     in the container
                                   type: string
-                                hotpluggable:
-                                  type: boolean
+                              required:
+                              - image
+                              type: object
                             dataVolume:
                               description: |-
                                 DataVolume represents the dynamic creation a PVC for this volume as well as
@@ -4723,7 +5169,8 @@ spec:
                                     volume can be hotplugged and hotunplugged.
                                   type: boolean
                                 name:
-                                  description: Name of both the DataVolume and the PVC in the same namespace.
+                                  description: Name of both the DataVolume and the
+                                    PVC in the same namespace.
                                   type: string
                               required:
                               - name
@@ -4780,130 +5227,6 @@ spec:
                           type: string
                       required:
                       - name
-                      type: object
-                  type: object
-                type: array
-                x-kubernetes-list-type: atomic
-              resourceClaimRequests:
-                description: |-
-                  ResourceClaimRequests indicates a list of resource claims add or remove from the VMI template and
-                  hotplug on an active running VMI.
-                items:
-                  properties:
-                    addResourceClaimOptions:
-                      description: |-
-                        AddResourceClaimOptions when set indicates a resource claim should be added.
-                        The details within this field specify how to add the resource claim
-                      properties:
-                        dryRun:
-                          description: |-
-                            When present, indicates that modifications should not be
-                            persisted. An invalid or unrecognized dryRun directive will
-                            result in an error response and no further processing of the
-                            request. Valid values are:
-                            - All: all dry run stages will be processed
-                          items:
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: atomic
-                        hostDevice:
-                          description: HostDevice represents the host device that will be
-                            plugged into the running VMI
-                          properties:
-                            claimName:
-                              description: |-
-                                ClaimName needs to be provided from the list vmi.spec.resourceClaims[].name where this
-                                device is allocated
-                              type: string
-                            deviceName:
-                              description: DeviceName is the name of the device provisioned
-                                by device-plugins
-                              type: string
-                            name:
-                              type: string
-                            requestName:
-                              description: |-
-                                RequestName needs to be provided from resourceClaim.spec.devices.requests[].name where this
-                                device is requested
-                              type: string
-                            tag:
-                              description: If specified, the virtual network interface address
-                                and its tag will be provided to the guest via config drive
-                              type: string
-                          required:
-                            - name
-                          type: object
-                        name:
-                          description: |-
-                            Name represents the name that will be used to map the
-                            device to the corresponding resource claim. This overrides any name
-                            that is set in the Device struct itself.
-                          type: string
-                        resourceClaim:
-                          description: ResourceClaim represents the resource claim to map
-                            to the host device
-                          properties:
-                            hotpluggable:
-                              type: boolean
-                            name:
-                              description: |-
-                                Name uniquely identifies this resource claim inside the pod.
-                                This must be a DNS_LABEL.
-                              type: string
-                            resourceClaimName:
-                              description: |-
-                                ResourceClaimName is the name of a ResourceClaim object in the same
-                                namespace as this pod.
-
-                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
-                                be set.
-                              type: string
-                            resourceClaimTemplateName:
-                              description: |-
-                                ResourceClaimTemplateName is the name of a ResourceClaimTemplate
-                                object in the same namespace as this pod.
-
-                                The template will be used to create a new ResourceClaim, which will
-                                be bound to this pod. When this pod is deleted, the ResourceClaim
-                                will also be deleted. The pod name and resource name, along with a
-                                generated component, will be used to form a unique name for the
-                                ResourceClaim, which will be recorded in pod.status.resourceClaimStatuses.
-
-                                This field is immutable and no changes will be made to the
-                                corresponding ResourceClaim by the control plane after creating the
-                                ResourceClaim.
-
-                                Exactly one of ResourceClaimName and ResourceClaimTemplateName must
-                                be set.
-                              type: string
-                          required:
-                            - name
-                          type: object
-                      required:
-                        - hostDevice
-                        - name
-                        - resourceClaim
-                      type: object
-                    removeResourceClaimOptions:
-                      description: |-
-                        RemoveResourceClaimOptions when set indicates a resource claim should be removed.
-                        The details within this field specify how to remove the resource claim
-                      properties:
-                        dryRun:
-                          description: |-
-                            When present, indicates that modifications should not be
-                            persisted. An invalid or unrecognized dryRun directive will
-                            result in an error response and no further processing of the
-                            request. Valid values are:
-                            - All: all dry run stages will be processed
-                          items:
-                            type: string
-                          type: array
-                          x-kubernetes-list-type: atomic
-                        name:
-                          type: string
-                      required:
-                        - name
                       type: object
                   type: object
                 type: array

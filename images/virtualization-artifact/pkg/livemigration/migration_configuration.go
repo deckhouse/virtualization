@@ -41,7 +41,7 @@ const (
 	MigrationAllowWorkloadDisruption         bool   = false
 )
 
-func NewMigrationConfiguration(allowAutoConverge bool, kvconfig virtv1.KubeVirt) *virtv1.MigrationConfiguration {
+func NewMigrationConfiguration(allowAutoConverge bool, kvconfig virtv1.KubeVirt) *virtv1.VMIMConfigurationOptions {
 	// TODO rework below section after proper implementation of liveMigration settings in ModuleConfig.
 	parallelMigrationsPerCluster := ParallelMigrationsPerClusterDefault
 	if kvconfig.Spec.Configuration.MigrationConfiguration != nil && kvconfig.Spec.Configuration.MigrationConfiguration.ParallelMigrationsPerCluster != nil {
@@ -72,7 +72,7 @@ func NewMigrationConfiguration(allowAutoConverge bool, kvconfig virtv1.KubeVirt)
 	allowPostCopy := MigrationAllowPostCopy
 	allowWorkloadDisruption := MigrationAllowWorkloadDisruption
 
-	return &virtv1.MigrationConfiguration{
+	return &virtv1.VMIMConfigurationOptions{
 		ParallelMigrationsPerCluster:      &parallelMigrationsPerCluster,
 		ParallelOutboundMigrationsPerNode: &parallelOutboundMigrationsPerNode,
 		NodeDrainTaintKey:                 &nodeDrainTaintDefaultKey,
@@ -94,13 +94,13 @@ func DumpKVVMIMigrationConfiguration(kvvmi *virtv1.VirtualMachineInstance) strin
 		return "status.migrationState is null"
 	}
 
-	if kvvmi.Status.MigrationState.MigrationConfiguration == nil {
+	if kvvmi.Status.MigrationState.VMIMConfigurationOptions == nil {
 		return "status.migrationState.migrationConfiguration is null"
 	}
 
-	out, err := json.Marshal(kvvmi.Status.MigrationState.MigrationConfiguration)
+	out, err := json.Marshal(kvvmi.Status.MigrationState.VMIMConfigurationOptions)
 	if err != nil {
-		return fmt.Sprintf("(json err %v, fmt dump)%#v", err, kvvmi.Status.MigrationState.MigrationConfiguration)
+		return fmt.Sprintf("(json err %v, fmt dump)%#v", err, kvvmi.Status.MigrationState.VMIMConfigurationOptions)
 	}
 
 	return string(out)
@@ -110,9 +110,9 @@ func GenerateMigrationConfigurationPatch(current, changed *virtv1.VirtualMachine
 	jsonPatch := patch.NewJSONPatch()
 
 	if current.Status.MigrationState != nil && changed.Status.MigrationState != nil {
-		currentConf := current.Status.MigrationState.MigrationConfiguration
+		currentConf := current.Status.MigrationState.VMIMConfigurationOptions
 
-		changedConf := changed.Status.MigrationState.MigrationConfiguration
+		changedConf := changed.Status.MigrationState.VMIMConfigurationOptions
 		if !equality.Semantic.DeepEqual(currentConf, changedConf) {
 			op := patch.PatchReplaceOp
 			if currentConf == nil {

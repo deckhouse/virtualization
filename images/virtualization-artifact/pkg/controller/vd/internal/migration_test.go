@@ -1468,7 +1468,7 @@ func newVirtLauncherPod(name, vmName string, phase corev1.PodPhase, claimNames .
 			Name:      name,
 			Namespace: "default",
 			Labels: map[string]string{
-				virtv1.VirtualMachineNameLabel: vmName,
+				virtv1.DeprecatedVirtualMachineNameLabel: vmName,
 			},
 		},
 		Status: corev1.PodStatus{

@@ -326,7 +326,7 @@ var _ = Describe("SyncMetadataHandler", func() {
 			err = fakeClient.Get(ctx, client.ObjectKeyFromObject(sourcePod), sourcePod)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(sourcePod.GetLabels()).NotTo(HaveKey(annotations.InhibitNodeShutdownLabel))
-			Expect(sourcePod.GetLabels()).To(HaveKeyWithValue(virtv1.VirtualMachineNameLabel, vm.Name))
+			Expect(sourcePod.GetLabels()).To(HaveKeyWithValue(virtv1.DeprecatedVirtualMachineNameLabel, vm.Name))
 
 			err = fakeClient.Get(ctx, client.ObjectKeyFromObject(hungPod), hungPod)
 			Expect(err).NotTo(HaveOccurred())

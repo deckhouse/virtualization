@@ -1,3 +1,5 @@
+# KubeVirt 1.9.1 has no status subresource for VirtualMachineInstance.
+# Do not add one: controllers update status through the main resource endpoint.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -1209,9 +1211,9 @@ spec:
                                 type: boolean
                             type: object
                           kvm:
-                            description: "KVM \t(KVM clock) - lets guests read the
-                              host’s wall clock time (paravirtualized). For linux
-                              guests."
+                            description: "KVM \t(KVM clock) - lets guests read the\
+                              \ host’s wall clock time (paravirtualized). For linux\
+                              \ guests."
                             properties:
                               present:
                                 description: |-
@@ -1421,13 +1423,12 @@ spec:
                                   description: CustomBlockSize represents the desired
                                     logical and physical block size for a VM disk.
                                   properties:
+                                    discardGranularity:
+                                      type: integer
                                     logical:
                                       type: integer
                                     physical:
                                       type: integer
-                                  required:
-                                  - logical
-                                  - physical
                                   type: object
                                 matchVolume:
                                   description: Represents if a feature is enabled
@@ -1476,6 +1477,11 @@ spec:
                                     Defaults to closed.
                                   type: string
                               type: object
+                            changedBlockTracking:
+                              description: |-
+                                ChangedBlockTracking indicates this disk should have CBT option
+                                Defaults to false.
+                              type: boolean
                             dedicatedIOThread:
                               description: |-
                                 dedicatedIOThread indicates this disk should have an exclusive IO Thread.
@@ -1576,22 +1582,29 @@ spec:
                           properties:
                             claimName:
                               description: |-
-                                Must be provided from `vmi.spec.resourceClaims[].name` where this
-                                device is allocated.
+                                ClaimName references the name of an entry in the
+                                VMI's spec.resourceClaims[] array. The referenced
+                                entry may use either resourceClaimName or
+                                resourceClaimTemplateName.
                               type: string
                             deviceName:
-                              description: Name of the device provisioned by device plugins.
+                              description: Name of the device provisioned by device
+                                plugins.
                               type: string
                             name:
-                              description: Name of the GPU device as exposed by a device plugin.
+                              description: Name of the GPU device as exposed by a
+                                device plugin.
                               type: string
                             requestName:
                               description: |-
-                                Must be provided from `resourceClaim.spec.devices.requests[].name` where this
-                                device is requested.
+                                RequestName specifies which request from the
+                                ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                claim request corresponds to.
                               type: string
                             tag:
-                              description: If specified, the virtual network interface address and its tag will be provided to the guest via config drive.
+                              description: If specified, the virtual network interface
+                                address and its tag will be provided to the guest
+                                via config drive.
                               type: string
                             virtualGPUOptions:
                               properties:
@@ -1626,21 +1639,27 @@ spec:
                           properties:
                             claimName:
                               description: |-
-                                Must be provided from `vmi.spec.resourceClaims[].name` where this
-                                device is allocated.
+                                ClaimName references the name of an entry in the
+                                VMI's spec.resourceClaims[] array. The referenced
+                                entry may use either resourceClaimName or
+                                resourceClaimTemplateName.
                               type: string
                             deviceName:
-                              description: Name of the device provisioned by device plugins.
+                              description: Name of the device provisioned by device
+                                plugins.
                               type: string
                             name:
                               type: string
                             requestName:
                               description: |-
-                                Must be provided from `resourceClaim.spec.devices.requests[].name` where this
-                                device is requested.
+                                RequestName specifies which request from the
+                                ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                                claim request corresponds to.
                               type: string
                             tag:
-                              description: If specified, the virtual network interface address and its tag will be provided to the guest via config drive.
+                              description: If specified, the virtual network interface
+                                address and its tag will be provided to the guest
+                                via config drive.
                               type: string
                           required:
                           - name
@@ -1777,14 +1796,52 @@ spec:
                                 please refer to Kubevirt user guide for alternatives.
                                 Deprecated: Removed in v1.3
                               type: object
+                            passtBinding:
+                              description: InterfacePasstBinding connects to a given
+                                network using passt usermode networking.
+                              type: object
                             pciAddress:
                               description: 'If specified, the virtual network interface
                                 will be placed on the guests pci address with the
                                 specified PCI address. For example: 0000:81:01.10'
                               type: string
+                            portRanges:
+                              description: |-
+                                List of port ranges to be forwarded to the virtual machine.
+                                Mutually exclusive with ports. Only supported on masquerade interfaces.
+                                This feature is in Alpha.
+                              items:
+                                description: |-
+                                  PortRange represents a range of ports to be forwarded to the virtual machine.
+                                  All fields are mandatory.
+                                properties:
+                                  end:
+                                    description: |-
+                                      Last port of the range to expose for the virtual machine.
+                                      This must be a valid port number, 0 < x < 65536.
+                                      Must be greater than or equal to start.
+                                    format: int32
+                                    type: integer
+                                  protocol:
+                                    description: Required. Must be UDP or TCP.
+                                    type: string
+                                  start:
+                                    description: |-
+                                      First port of the range to expose for the virtual machine.
+                                      This must be a valid port number, 0 < x < 65536.
+                                    format: int32
+                                    type: integer
+                                required:
+                                - end
+                                - protocol
+                                - start
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
                             ports:
-                              description: List of ports to be forwarded to the virtual
-                                machine.
+                              description: |-
+                                List of ports to be forwarded to the virtual machine.
+                                Mutually exclusive with portRanges.
                               items:
                                 description: |-
                                   Port represents a port to expose from the virtual machine.
@@ -1855,7 +1912,8 @@ spec:
                           like the number of guest CPUs.
                         type: boolean
                       panicDevices:
-                        description: Provides additional crash information when a guest crashes.
+                        description: Provides additional crash information when a
+                          guest crashes.
                         items:
                           properties:
                             model:
@@ -1895,8 +1953,8 @@ spec:
                             type: boolean
                           persistent:
                             description: |-
-                              Indicates whether the state of the TPM device should be kept across reboots.
-                              Defaults to false.
+                              Persistent indicates the state of the TPM device should be kept across reboots
+                              Defaults to false
                             type: boolean
                         type: object
                       useVirtioTransitional:
@@ -1919,7 +1977,8 @@ spec:
                           be added to the vmi.
                         properties:
                           diag288:
-                            description: diag288 watchdog device specific to s390x architecture.
+                            description: diag288 watchdog device specific to s390x
+                              architecture.
                             properties:
                               action:
                                 description: |-
@@ -2095,6 +2154,9 @@ spec:
                                     type: boolean
                                 type: object
                               enabled:
+                                description: |-
+                                  Enabled determines if the feature should be enabled or disabled on the guest.
+                                  Defaults to true.
                                 type: boolean
                             type: object
                           tlbflush:
@@ -2102,11 +2164,33 @@ spec:
                               TLBFlush improves performances in overcommited environments. Requires vpindex.
                               Defaults to the machine type setting.
                             properties:
+                              direct:
+                                description: |-
+                                  Direct allows sending the TLB flush command directly to the hypervisor.
+                                  It can be useful to optimize performance in nested virtualization cases, such as Windows VBS.
+                                properties:
+                                  enabled:
+                                    description: |-
+                                      Enabled determines if the feature should be enabled or disabled on the guest.
+                                      Defaults to true.
+                                    type: boolean
+                                type: object
                               enabled:
                                 description: |-
                                   Enabled determines if the feature should be enabled or disabled on the guest.
                                   Defaults to true.
                                 type: boolean
+                              extended:
+                                description: Extended allows the guest to execute
+                                  partial TLB flushes. It can be helpful for general
+                                  purpose workloads.
+                                properties:
+                                  enabled:
+                                    description: |-
+                                      Enabled determines if the feature should be enabled or disabled on the guest.
+                                      Defaults to true.
+                                    type: boolean
+                                type: object
                             type: object
                           vapic:
                             description: |-
@@ -2240,7 +2324,7 @@ spec:
                         description: Settings to set the kernel for booting.
                         properties:
                           container:
-                            description: Container defines the container that containes
+                            description: Container defines the container that contains
                               kernel artifacts
                             properties:
                               image:
@@ -2288,7 +2372,8 @@ spec:
                     description: IOThreads options.
                     properties:
                       supplementalPoolThreadCount:
-                        description: Number of IO threads allocated for the `supplementalPool` policy.
+                        description: Number of IO threads allocated for the `supplementalPool`
+                          policy.
                         format: int32
                         type: integer
                     type: object
@@ -2326,6 +2411,12 @@ spec:
                           session:
                             description: Base64 encoded session blob.
                             type: string
+                        type: object
+                      snp:
+                        description: AMD SEV-SNP flags defined by the SEV-SNP specifications.
+                        type: object
+                      tdx:
+                        description: Intel Trust Domain Extensions (TDX).
                         type: object
                     type: object
                   machine:
@@ -2367,7 +2458,46 @@ spec:
                           The delta between MaxGuest and Guest is the amount of memory that can be hot(un)plugged.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
+                      reservedOverhead:
+                        description: |-
+                          ReservedOverhead configures the memory overhead applied to a VM
+                          and its characteristics.
+                        properties:
+                          addedOverhead:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: |-
+                              AddedOverhead determines the memory overhead that will be reserved
+                              for the VM. It increases the virt-launcher pod memory limit.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memLock:
+                            description: |-
+                              RequiresLock determines whether the VM's and its overhead memory
+                              need to be locked or not. It is a common practice to enable this
+                              if vDPA, VFIO or any other specialized hardware that depends on
+                              DMA is being used by the VM.
+                              False - (Default) memory lock RLimits are not modified.
+                              True - Memory lock RLimits will be updated to consider VM memory
+                                     size and memory overhead
+                            enum:
+                            - NotRequired
+                            - Required
+                            type: string
+                        type: object
                     type: object
+                  rebootPolicy:
+                    description: |-
+                      RebootPolicy specifies how the guest should behave on reboot.
+                      Reboot (default): The guest is allowed to reboot silently.
+                      Terminate: The VMI will be terminated on guest reboot, allowing
+                      higher level controllers (such as the VM controller) to recreate
+                      the VMI with any updated configuration such as boot order changes.
+                    enum:
+                    - Reboot
+                    - Terminate
+                    type: string
                   resources:
                     description: Resources describes the Compute Resources required
                       by this vmi.
@@ -2450,8 +2580,14 @@ spec:
                     format: int32
                     type: integer
                   guestAgentPing:
-                    description: GuestAgentPing contacts the qemu-guest-agent for
-                      availability checks.
+                    description: |-
+                      GuestAgentPing contacts the qemu-guest-agent for availability checks.
+                      Probe failures are automatically suppressed when the guest agent is
+                      unreachable for a non-fault reason: during live migration (guest paused
+                      on one pod while memory is transferred) and whenever the VM is paused
+                      for an intentional or transient reason such as a user pause, snapshot,
+                      save, or dump. Failures are not suppressed when the VM is paused due to
+                      a fault (IO error, crash, or postcopy failure).
                     type: object
                   httpGet:
                     description: HTTPGet specifies the http request to perform.
@@ -2597,6 +2733,28 @@ spec:
                             Default 10.0.2.0/24 if not specified.
                           type: string
                       type: object
+                    resourceClaim:
+                      description: |-
+                        ResourceClaim represents a network resource requested
+                        via a VMI spec.resourceClaims[] entry, backed by either a
+                        Kubernetes ResourceClaim or ResourceClaimTemplate.
+                        This field should only be configured if the NetworkDevicesWithDRA feature-gate is enabled.
+                        This feature is in alpha.
+                      properties:
+                        claimName:
+                          description: |-
+                            ClaimName references the name of an entry in the
+                            VMI's spec.resourceClaims[] array. The referenced
+                            entry may use either resourceClaimName or
+                            resourceClaimTemplateName.
+                          type: string
+                        requestName:
+                          description: |-
+                            RequestName specifies which request from the
+                            ResourceClaim/ResourceClaimTemplate spec.devices.requests array this
+                            claim request corresponds to.
+                          type: string
+                      type: object
                   required:
                   - name
                   type: object
@@ -2648,8 +2806,14 @@ spec:
                     format: int32
                     type: integer
                   guestAgentPing:
-                    description: GuestAgentPing contacts the qemu-guest-agent for
-                      availability checks.
+                    description: |-
+                      GuestAgentPing contacts the qemu-guest-agent for availability checks.
+                      Probe failures are automatically suppressed when the guest agent is
+                      unreachable for a non-fault reason: during live migration (guest paused
+                      on one pod while memory is transferred) and whenever the VM is paused
+                      for an intentional or transient reason such as a user pause, snapshot,
+                      save, or dump. Failures are not suppressed when the VM is paused due to
+                      a fault (IO error, crash, or postcopy failure).
                     type: object
                   httpGet:
                     description: HTTPGet specifies the http request to perform.
@@ -2753,49 +2917,51 @@ spec:
                 type: object
               resourceClaims:
                 description: |-
-                  Defines which ResourceClaims must be allocated and reserved before the VMI,
-                  hence the `virt-launcher` pod is allowed to start. The resources will be made available to the domain
-                  which consumes them by name.
+                  ResourceClaims define which ResourceClaims must be allocated
+                  and reserved before the VMI, hence virt-launcher pod is allowed to start. The resources
+                  will be made available to the domain which consumes them
+                  by name.
 
-                  This is an alpha field and requires enabling the `DynamicResourceAllocation` feature gate in Kubernetes.
-                  See https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/
-                  This field should only be configured if one of the feature gates `GPUsWithDRA` or `HostDevicesWithDRA` is enabled.
+                  This is an alpha field and requires enabling the
+                  DynamicResourceAllocation feature gate in kubernetes
+                   https://kubernetes.io/docs/concepts/scheduling-eviction/dynamic-resource-allocation/
+                  This field should only be configured if one of the feature-gates GPUsWithDRA, HostDevicesWithDRA,
+                  or NetworkDevicesWithDRA is enabled.
                   This feature is in alpha.
                 items:
-                  description: |-
-                    References exactly one ResourceClaim, either directly
-                    or by naming a ResourceClaimTemplate which is then turned into a ResourceClaim
-                    for the pod.
-
-                    Adds a name that uniquely identifies the ResourceClaim inside the pod.
-                    Containers that need access to the ResourceClaim reference it with this name.
                   properties:
                     hotpluggable:
+                      description: |-
+                        Hotpluggable marks a claim that is attached to a running VMI through an attachment pod
+                        instead of the virt-launcher pod.
                       type: boolean
                     name:
                       description: |-
-                        Uniquely identifies this resource claim inside the pod.
-                        Must be a `DNS_LABEL`.
+                        Name uniquely identifies this resource claim inside the VMI.
+                        This field is required and must be a DNS_LABEL.
                       type: string
                     resourceClaimName:
                       description: |-
-                        Name of a ResourceClaim object in the same namespace as this pod.
+                        ResourceClaimName is the name of a ResourceClaim object in the same
+                        namespace as this VMI.
 
-                        Exactly one of `ResourceClaimName` and `ResourceClaimTemplateName` must be set.
+                        Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                        be set.
                       type: string
                     resourceClaimTemplateName:
                       description: |-
-                        Name of a ResourceClaimTemplate object in the same namespace as this pod.
+                        ResourceClaimTemplateName is the name of a ResourceClaimTemplate
+                        object in the same namespace as this VMI.
 
-                        The template will be used to create a new ResourceClaim, which will be bound to this pod.
-                        When this pod is deleted, the ResourceClaim will also be deleted. The pod name and resource name,
-                        along with a generated component, will be used to form a unique name for the ResourceClaim,
-                        which will be recorded in `pod.status.resourceClaimStatuses`.
+                        The template name is passed through to the generated virt-launcher Pod
+                        spec. From the Pod spec, the template is used to create a new
+                        ResourceClaim, which is bound to the virt-launcher Pod. When the
+                        virt-launcher Pod is deleted, the ResourceClaim is also deleted. The
+                        generated ResourceClaim name is unique and is recorded in
+                        pod.status.resourceClaimStatuses.
 
-                        This field is immutable and no changes will be made to the corresponding ResourceClaim
-                        by the control plane after creating the ResourceClaim.
-
-                        Exactly one of `ResourceClaimName` and `ResourceClaimTemplateName` must be set.
+                        Exactly one of ResourceClaimName and ResourceClaimTemplateName must
+                        be set.
                       type: string
                   required:
                   - name
@@ -2809,6 +2975,13 @@ spec:
                   If specified, the VMI will be dispatched by specified scheduler.
                   If not specified, the VMI will be dispatched by default scheduler.
                 type: string
+              serviceAccountName:
+                description: |-
+                  ServiceAccountName is the name of the ServiceAccount to use to run the
+                  virt-launcher pod. This sets pod.spec.serviceAccountName but does NOT
+                  automatically expose the service account token to the VM guest.
+                  To expose the token to the VM, use a serviceAccount volume.
+                type: string
               startStrategy:
                 description: StartStrategy can be set to "Paused" if Virtual Machine
                   should be started in paused state.
@@ -2820,7 +2993,7 @@ spec:
                   no matter if the vmi itself can pick up a hostname.
                 type: string
               terminationGracePeriodSeconds:
-                description: Grace period observed after signalling a VirtualMachineInstance
+                description: Grace period observed after signaling a VirtualMachineInstance
                   to stop after which the VirtualMachineInstance is force terminated.
                 format: int64
                 type: integer
@@ -3045,6 +3218,40 @@ spec:
                 - topologyKey
                 - whenUnsatisfiable
                 x-kubernetes-list-type: map
+              utilityVolumes:
+                description: |-
+                  List of utility volumes that can be mounted to the vmi virt-launcher pod
+                  without having a matching disk in the domain.
+                  Used to collect data for various operational workflows.
+                items:
+                  properties:
+                    claimName:
+                      description: |-
+                        claimName is the name of a PersistentVolumeClaim in the same namespace as the pod using this volume.
+                        More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#persistentvolumeclaims
+                      type: string
+                    name:
+                      description: |-
+                        UtilityVolume's name.
+                        Must be unique within the vmi, including regular Volumes.
+                      type: string
+                    readOnly:
+                      description: |-
+                        readOnly Will force the ReadOnly setting in VolumeMounts.
+                        Default false.
+                      type: boolean
+                    type:
+                      description: Type represents the type of the utility volume.
+                      type: string
+                  required:
+                  - claimName
+                  - name
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               volumes:
                 description: List of volumes that can be mounted by disks belonging
                   to the vmi.
@@ -3070,7 +3277,7 @@ spec:
                             that contains config drive networkdata.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3085,7 +3292,7 @@ spec:
                             contains config drive userdata.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3123,7 +3330,7 @@ spec:
                             that contains NoCloud networkdata.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3138,7 +3345,7 @@ spec:
                             contains NoCloud userdata.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3163,7 +3370,7 @@ spec:
                         More info: https://kubernetes.io/docs/tasks/configure-pod-container/configure-pod-configmap/
                       properties:
                         name:
-                          default: ""
+                          default: ''
                           description: |-
                             Name of the referent.
                             This field is effectively required, but due to backwards compatibility is
@@ -3188,6 +3395,8 @@ spec:
                         ContainerDisk references a docker image, embedding a qcow or raw disk.
                         More info: https://kubevirt.gitbooks.io/user-guide/registry-disk.html
                       properties:
+                        hotpluggable:
+                          type: boolean
                         image:
                           description: Image is the name of the image with the embedded
                             disk.
@@ -3208,11 +3417,36 @@ spec:
                         path:
                           description: Path defines the path to disk file in the container
                           type: string
-                        hotpluggable:
-                          description: Indicates whether the volume can be hotplugged and hotunplugged.
-                          type: boolean
                       required:
                       - image
+                      type: object
+                    containerPath:
+                      description: |-
+                        ContainerPath exposes a path from the virt-launcher container to the VM via virtiofs.
+                        The path must correspond to an existing volumeMount in the compute container.
+                      properties:
+                        path:
+                          description: |-
+                            Path is the absolute path within the virt-launcher container to expose to the VM.
+                            The path must correspond to an existing volumeMount in the compute container.
+                          maxLength: 4096
+                          type: string
+                          x-kubernetes-validations:
+                          - message: path must be absolute (start with '/')
+                            rule: self.startsWith('/')
+                          - message: path must not contain '..'
+                            rule: '!self.contains(''..'')'
+                        readOnly:
+                          default: true
+                          description: |-
+                            ReadOnly controls whether the volume is exposed as read-only to the VM.
+                            Defaults to true. Write access is not currently supported.
+                          type: boolean
+                          x-kubernetes-validations:
+                          - message: readOnly must be true, write access is not supported
+                            rule: self == true
+                      required:
+                      - path
                       type: object
                     dataVolume:
                       description: |-
@@ -3220,10 +3454,12 @@ spec:
                         the process of populating that PVC with a disk image.
                       properties:
                         hotpluggable:
-                          description: Indicates whether the volume can be hotplugged and hotunplugged.
+                          description: Indicates whether the volume can be hotplugged
+                            and hotunplugged.
                           type: boolean
                         name:
-                          description: Name of both the DataVolume and the PVC in the same namespace.
+                          description: Name of both the DataVolume and the PVC in
+                            the same namespace.
                           type: string
                       required:
                       - name
@@ -3389,7 +3625,8 @@ spec:
                             More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#persistentvolumeclaims
                           type: string
                         hotpluggable:
-                          description: Indicates whether the volume can be hotplugged and hotunplugged.
+                          description: Indicates whether the volume can be hotplugged
+                            and hotunplugged.
                           type: boolean
                         readOnly:
                           description: |-
@@ -3417,7 +3654,8 @@ spec:
                             More info: https://kubernetes.io/docs/concepts/storage/persistent-volumes#persistentvolumeclaims
                           type: string
                         hotpluggable:
-                          description: Indicates whether the volume can be hotplugged and hotunplugged.
+                          description: Indicates whether the volume can be hotplugged
+                            and hotunplugged.
                           type: boolean
                         readOnly:
                           description: |-
@@ -3469,7 +3707,7 @@ spec:
                             be attached as disk of CDROM type.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3485,7 +3723,7 @@ spec:
                             be attached as disk of CDROM type.
                           properties:
                             name:
-                              default: ""
+                              default: ''
                               description: |-
                                 Name of the referent.
                                 This field is effectively required, but due to backwards compatibility is
@@ -3511,7 +3749,9 @@ spec:
               VSOCKCID:
                 description: VSOCKCID is used to track the allocated VSOCK CID in
                   the VM.
-                format: int32
+                format: int64
+                maximum: 4294967295
+                minimum: 0
                 type: integer
               activePods:
                 additionalProperties:
@@ -3519,6 +3759,81 @@ spec:
                 description: |-
                   ActivePods is a mapping of pod UID to node name.
                   It is possible for multiple pods to be running for a single VMI during migration.
+                type: object
+              changedBlockTracking:
+                description: ChangedBlockTracking represents the status of the changedBlockTracking
+                nullable: true
+                properties:
+                  backupStatus:
+                    description: BackupStatus represents the status of vmi backup
+                    nullable: true
+                    properties:
+                      backupMsg:
+                        description: |-
+                          BackupMsg resturns any relevant information like failure reason
+                          unfreeze failed etc...
+                        type: string
+                      backupName:
+                        description: BackupName is the name of the executed backup
+                        type: string
+                      checkpointName:
+                        description: CheckpointName is the name of the checkpoint
+                          created for the backup
+                        type: string
+                      completed:
+                        description: Completed indicates the backup completed
+                        type: boolean
+                      endTimestamp:
+                        description: EndTimestamp is the timestamp when the backup
+                          ended
+                        format: date-time
+                        type: string
+                      failed:
+                        description: Failed indicates that the backup failed
+                        type: boolean
+                      quiesceStatus:
+                        description: QuiesceStatus indicates whether filesystem freeze
+                          succeeded, failed, or was skipped.
+                        type: string
+                      startTimestamp:
+                        description: StartTimestamp is the timestamp when the backup
+                          started
+                        format: date-time
+                        type: string
+                      volumes:
+                        description: Volumes lists the volumes included in the backup
+                        items:
+                          description: BackupVolumeInfo contains information about
+                            a volume included in a backup
+                          properties:
+                            dataEndpoint:
+                              description: DataEndpoint is the URL of the endpoint
+                                for read for pull mode
+                              type: string
+                            diskTarget:
+                              description: DiskTarget is the disk target device name
+                                at backup time
+                              type: string
+                            mapEndpoint:
+                              description: MapEndpoint is the URL of the endpoint
+                                for map for pull mode
+                              type: string
+                            volumeName:
+                              description: VolumeName is the volume name from VMI
+                                spec
+                              type: string
+                          required:
+                          - diskTarget
+                          - volumeName
+                          type: object
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                  state:
+                    description: State represents the current CBT state
+                    type: string
+                required:
+                - state
                 type: object
               conditions:
                 description: Conditions are specific points in VirtualMachineInstance's
@@ -3582,12 +3897,14 @@ spec:
                     description: State of GPUs requested in `spec.domain.devices.gpus`.
                     items:
                       properties:
+                        address:
+                          type: string
                         deviceResourceClaimStatus:
                           description: DRA-related information for the device.
                           properties:
                             allowMultipleAllocations:
-                              description: AllowMultipleAllocations is a flag to allow multiple
-                                allocations of the same device
+                              description: AllowMultipleAllocations is a flag to allow
+                                multiple allocations of the same device
                               type: boolean
                             attributes:
                               description: |-
@@ -3595,37 +3912,62 @@ spec:
                                 about the device, like `pciAddress` or `mdevUUID`.
                               properties:
                                 mDevUUID:
-                                  description: Mediated device UUID of the allocated device.
+                                  description: Mediated device UUID of the allocated
+                                    device.
                                   type: string
                                 pciAddress:
                                   description: PCIe bus address of the allocated device.
                                   type: string
+                                usbAddress:
+                                  description: USBAddress is the USB bus address of
+                                    the allocated device
+                                  properties:
+                                    bus:
+                                      format: int64
+                                      type: integer
+                                    deviceNumber:
+                                      format: int64
+                                      type: integer
+                                  required:
+                                  - bus
+                                  - deviceNumber
+                                  type: object
                               type: object
                             bindsToNode:
-                              description: BindsToNode is a flag to bind the device to the
-                                node
+                              description: BindsToNode is a flag to bind the device
+                                to the node
                               type: boolean
                             name:
-                              description: Name of actual device on the host provisioned by the driver as reflected in `resourceclaim.status`.
+                              description: Name of actual device on the host provisioned
+                                by the driver as reflected in `resourceclaim.status`.
                               type: string
                             resourceClaimName:
-                              description: Name of the resource claims object used to provision this resource.
+                              description: Name of the resource claims object used
+                                to provision this resource.
                               type: string
                           type: object
                         hotplug:
                           properties:
                             attachPodName:
-                              description: AttachPodName is the name of the pod used to
-                                attach the device to the node.
+                              description: AttachPodName is the name of the pod used
+                                to attach the device to the node.
                               type: string
                             attachPodUID:
-                              description: AttachPodUID is the UID of the pod used to attach
-                                the device to the node.
+                              description: AttachPodUID is the UID of the pod used
+                                to attach the device to the node.
                               type: string
                           type: object
+                        message:
+                          type: string
                         name:
                           description: Name of the device as specified in `spec.domain.devices.gpus.name`
                             or `spec.domain.devices.hostDevices.name`.
+                          type: string
+                        phase:
+                          description: DevicePhase indicates the current phase of
+                            the hotplug process.
+                          type: string
+                        reason:
                           type: string
                       required:
                       - name
@@ -3638,12 +3980,14 @@ spec:
                       DRA
                     items:
                       properties:
+                        address:
+                          type: string
                         deviceResourceClaimStatus:
                           description: DRA-related information for the device.
                           properties:
                             allowMultipleAllocations:
-                              description: AllowMultipleAllocations is a flag to allow multiple
-                                allocations of the same device
+                              description: AllowMultipleAllocations is a flag to allow
+                                multiple allocations of the same device
                               type: boolean
                             attributes:
                               description: |-
@@ -3651,61 +3995,62 @@ spec:
                                 about the device, like `pciAddress` or `mdevUUID`.
                               properties:
                                 mDevUUID:
-                                  description: Mediated device UUID of the allocated device.
+                                  description: Mediated device UUID of the allocated
+                                    device.
                                   type: string
                                 pciAddress:
                                   description: PCIe bus address of the allocated device.
                                   type: string
                                 usbAddress:
-                                  description: USBAddress is the USB bus address
-                                    of the allocated device
+                                  description: USBAddress is the USB bus address of
+                                    the allocated device
                                   properties:
                                     bus:
-                                      description: Bus is the bus of the allocated device
                                       format: int64
                                       type: integer
                                     deviceNumber:
-                                      description: DeviceNumber is the device number of the allocated device
                                       format: int64
                                       type: integer
                                   required:
-                                    - bus
-                                    - deviceNumber
+                                  - bus
+                                  - deviceNumber
                                   type: object
                               type: object
                             bindsToNode:
-                              description: BindsToNode is a flag to bind the device to the
-                                node
+                              description: BindsToNode is a flag to bind the device
+                                to the node
                               type: boolean
                             name:
-                              description: Name of actual device on the host provisioned by the driver as reflected in `resourceclaim.status`.
+                              description: Name of actual device on the host provisioned
+                                by the driver as reflected in `resourceclaim.status`.
                               type: string
                             resourceClaimName:
-                              description: Name of the resource claims object used to provision this resource.
+                              description: Name of the resource claims object used
+                                to provision this resource.
                               type: string
                           type: object
                         hotplug:
                           properties:
                             attachPodName:
-                              description: AttachPodName is the name of the pod used to
-                                attach the device to the node.
+                              description: AttachPodName is the name of the pod used
+                                to attach the device to the node.
                               type: string
                             attachPodUID:
-                              description: AttachPodUID is the UID of the pod used to attach
-                                the device to the node.
+                              description: AttachPodUID is the UID of the pod used
+                                to attach the device to the node.
                               type: string
                           type: object
+                        message:
+                          type: string
                         name:
                           description: Name of the device as specified in `spec.domain.devices.gpus.name`
                             or `spec.domain.devices.hostDevices.name`.
                           type: string
                         phase:
+                          description: DevicePhase indicates the current phase of
+                            the hotplug process.
                           type: string
                         reason:
-                          type: string
-                        message:
-                          type: string
-                        address:
                           type: string
                       required:
                       - name
@@ -3801,7 +4146,9 @@ spec:
                     properties:
                       checksum:
                         description: Checksum is the checksum of the initrd file
-                        format: int32
+                        format: int64
+                        maximum: 4294967295
+                        minimum: 0
                         type: integer
                     type: object
                   kernelInfo:
@@ -3809,7 +4156,9 @@ spec:
                     properties:
                       checksum:
                         description: Checksum is the checksum of the kernel image
-                        format: int32
+                        format: int64
+                        maximum: 4294967295
+                        minimum: 0
                         type: integer
                     type: object
                 type: object
@@ -3852,6 +4201,15 @@ spec:
                     - type: string
                     description: GuestRequested specifies how much memory was requested
                       (hotplug) for the VirtualMachine.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  memoryOverhead:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      MemoryOverhead specifies the memory overhead added by the virtualization infrastructure
+                      for the virt-launcher pod.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
@@ -4020,34 +4378,6 @@ spec:
                   migrationConfiguration:
                     description: Migration configurations to apply
                     properties:
-                      activeInboundMigrationsPerNode:
-                        description: |-
-                          ActiveInboundMigrationsPerNode is the maximum number of live migrations that transfer
-                          memory to a node at the same time. Not limited when unset.
-                        format: int32
-                        type: integer
-                      activeMigrationsPerCluster:
-                        description: |-
-                          ActiveMigrationsPerCluster is the maximum number of live migrations that transfer
-                          memory in the whole cluster at the same time. Unlike ParallelMigrationsPerCluster, it
-                          does not count migrations that wait for their turn with a prepared target. Not
-                          limited when unset.
-                        format: int32
-                        type: integer
-                      activeMigrationsPerNode:
-                        description: |-
-                          ActiveMigrationsPerNode is the maximum number of live migrations that transfer memory
-                          to or from a node at the same time, in any direction. When set, it replaces
-                          ActiveOutboundMigrationsPerNode and ActiveInboundMigrationsPerNode.
-                        format: int32
-                        type: integer
-                      activeOutboundMigrationsPerNode:
-                        description: |-
-                          ActiveOutboundMigrationsPerNode is the maximum number of live migrations that transfer
-                          memory from a node at the same time. A migration that has prepared its target waits
-                          for a free slot before it starts transferring. Not limited when unset.
-                        format: int32
-                        type: integer
                       allowAutoConverge:
                         description: |-
                           AllowAutoConverge allows the platform to compromise performance/availability of VMIs to
@@ -4080,7 +4410,7 @@ spec:
                         description: |-
                           CompletionTimeoutPerGiB is the maximum number of seconds per GiB a migration is allowed to take.
                           If the timeout is reached, the migration will be either paused, switched
-                          to post-copy or cancelled depending on other settings. Defaults to 150
+                          to post-copy or canceled depending on other settings. Defaults to 150
                         format: int64
                         type: integer
                       disableTLS:
@@ -4088,6 +4418,83 @@ spec:
                           When set to true, DisableTLS will disable the additional layer of live migration encryption
                           provided by KubeVirt. This is usually a bad idea. Defaults to false
                         type: boolean
+                      experimental:
+                        description: |-
+                          ExperimentalMigrationOptions is an alpha API. It is intended for experimental
+                          purposes only and will be removed in the future.
+                        properties:
+                          compression:
+                            description: |-
+                              Compression selects the algorithm for compressing the live migration
+                              data stream. When omitted (nil) or set to "none", compression is
+                              disabled.
+                            enum:
+                            - none
+                            - zstd
+                            type: string
+                          stallDetector:
+                            properties:
+                              completionTimeoutFactor:
+                                description: |-
+                                  CompletionTimeoutFactor multiplies the computed migration completion timeout to determine
+                                  the total time budget for deciding whether a forced switchover can still finish in time,
+                                  and to extend the abort deadline after initiating a completion-timeout-driven switchover.
+                                  Defaults to "2".
+                                type: string
+                              ewmaAlpha:
+                                description: |-
+                                  EwmaAlpha is the smoothing factor for the exponentially weighted moving average of
+                                  observed migration bandwidth. Must be in the range (0, 1]; zero is invalid because
+                                  the estimate would never incorporate new samples. Higher values weight recent samples
+                                  more heavily.
+                                  Defaults to "0.4".
+                                type: string
+                              patienceWindowDecayFactor:
+                                description: |-
+                                  PatienceWindowDecayFactor is the factor by which the relaxation patience window is
+                                  multiplied after each best-remaining-bytes relaxation step.
+                                  Defaults to "0.5".
+                                type: string
+                              precopyPossibleFactor:
+                                description: |-
+                                  PrecopyPossibleFactor is the maximum factor by which estimated downtime may exceed
+                                  MaxDowntime while still attempting a soft stop-and-copy instead of aborting the migration.
+                                  Defaults to "1.5".
+                                type: string
+                              searchLocalMinima:
+                                description: |-
+                                  SearchLocalMinima controls whether convergence actions are delayed until remaining bytes
+                                  reach a local minimum near the best observed value. When false, actions may trigger
+                                  as soon as a stall is detected.
+                                  Defaults to true.
+                                type: boolean
+                              stallMargin:
+                                description: |-
+                                  StallMargin is the fractional tolerance, expressed as a percentage, used when
+                                  comparing remaining migration bytes against the best observed value to detect stalls
+                                  and local minima. A stall is reported when remaining bytes stay above
+                                  (1 - StallMargin/100) of the outside-window minimum.
+                                  Defaults to 4.
+                                format: int64
+                                maximum: 100
+                                minimum: 0
+                                type: integer
+                              stallProgressTimeout:
+                                description: |-
+                                  StallProgressTimeout is the duration in seconds of the sliding window used to track
+                                  minimum remaining-bytes and detect when migration progress has stalled.
+                                  Defaults to 40.
+                                format: int64
+                                type: integer
+                              switchoverTimeout:
+                                description: |-
+                                  SwitchoverTimeout is the duration in seconds allowed for a stop-and-copy or post-copy
+                                  switchover to complete after being triggered before the migration is aborted.
+                                  Defaults to 60.
+                                format: int64
+                                type: integer
+                            type: object
+                        type: object
                       matchSELinuxLevelOnMigration:
                         description: |-
                           By default, the SELinux level of target virt-launcher pods is forced to the level of the source virt-launcher.
@@ -4095,6 +4502,14 @@ spec:
                           That will ensure the target virt-launcher doesn't share categories with another pod on the node.
                           However, migrations will fail when using RWX volumes that don't automatically deal with SELinux levels.
                         type: boolean
+                      maxDowntimeMs:
+                        description: |-
+                          MaxDowntimeMs specifies the maximum tolerable downtime (in milliseconds) during switchover.
+                          Defaults to 900
+                        format: int64
+                        maximum: 2000000
+                        minimum: 1
+                        type: integer
                       network:
                         description: |-
                           Network is the name of the CNI network to use for live migrations. By default, migrations go
@@ -4121,7 +4536,7 @@ spec:
                         description: |-
                           ProgressTimeout is the maximum number of seconds a live migration is allowed to make no progress.
                           Hitting this timeout means a migration transferred 0 data for that many seconds. The migration is
-                          then considered stuck and therefore cancelled. Defaults to 150
+                          then considered stuck and therefore canceled. Defaults to 150
                         format: int64
                         type: integer
                       unsafeMigrationOverride:
@@ -4129,6 +4544,13 @@ spec:
                           UnsafeMigrationOverride allows live migrations to occur even if the compatibility check
                           indicates the migration will be unsafe to the guest. Defaults to false
                         type: boolean
+                      utilityVolumesTimeout:
+                        description: |-
+                          UtilityVolumesTimeout is the maximum number of seconds a migration can wait in Pending state
+                          for utility volumes to be detached. If utility volumes are still present after this timeout,
+                          the migration will be marked as Failed. Defaults to 150
+                        format: int64
+                        type: integer
                     type: object
                   migrationNetworkType:
                     description: Type of migration network, either 'pod' or 'migration'.
@@ -4145,47 +4567,6 @@ spec:
                     description: Lets us know if the vmi is currently running pre
                       or post copy migration
                     type: string
-                  transferStatus:
-                    description: TransferStatus contains migration transfer details
-                      reported by the source runtime.
-                    properties:
-                      autoConvergeThrottle:
-                        description: AutoConvergeThrottle is the current auto-converge throttle
-                          reported by the source runtime.
-                        format: int32
-                        type: integer
-                      dataProcessedBytes:
-                        description: DataProcessedBytes is the amount of migration data already
-                          processed by the source runtime.
-                        format: int64
-                        type: integer
-                      dataRemainingBytes:
-                        description: DataRemainingBytes is the amount of migration data still
-                          remaining on the source runtime.
-                        format: int64
-                        type: integer
-                      dataTotalBytes:
-                        description: DataTotalBytes is the total amount of migration data reported
-                          by the source runtime.
-                        format: int64
-                        type: integer
-                      iteration:
-                        description: Iteration is the current migration iteration reported by
-                          the source runtime.
-                        format: int32
-                        type: integer
-                    type: object
-                  transferPermitRequired:
-                    description: |-
-                      TransferPermitRequired is set by virt-controller when it hands the migration off to
-                      the target with an active migration limit configured. The source then does not
-                      start transferring memory before TransferPermitted is set.
-                    type: boolean
-                  transferPermitted:
-                    description: |-
-                      TransferPermitted is set by virt-controller once the migration fits the active
-                      migration limits.
-                    type: boolean
                   sourceNode:
                     description: The source node that the VMI originated on
                     type: string
@@ -4273,6 +4654,14 @@ spec:
                     description: The list of ports opened for live migration on the
                       destination node
                     type: object
+                  targetMemoryOverhead:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: TargetMemoryOverhead is the memory overhead of the
+                      target virt-launcher pod
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
                   targetNode:
                     description: The target node that the VMI is moving to
                     type: string
@@ -4383,6 +4772,47 @@ spec:
                           virtual machine instance
                         type: string
                     type: object
+                  transferPermitRequired:
+                    description: |-
+                      TransferPermitRequired is set by virt-controller when it hands the migration off to
+                      the target with an active migration limit configured. The source then does not
+                      start transferring memory before TransferPermitted is set.
+                    type: boolean
+                  transferPermitted:
+                    description: |-
+                      TransferPermitted is set by virt-controller once the migration fits the active
+                      migration limits.
+                    type: boolean
+                  transferStatus:
+                    description: TransferStatus contains migration transfer details
+                      reported by the source runtime.
+                    properties:
+                      autoConvergeThrottle:
+                        description: AutoConvergeThrottle is the current auto-converge
+                          throttle reported by the source runtime.
+                        format: int32
+                        type: integer
+                      dataProcessedBytes:
+                        description: DataProcessedBytes is the amount of migration
+                          data already processed by the source runtime.
+                        format: int64
+                        type: integer
+                      dataRemainingBytes:
+                        description: DataRemainingBytes is the amount of migration
+                          data still remaining on the source runtime.
+                        format: int64
+                        type: integer
+                      dataTotalBytes:
+                        description: DataTotalBytes is the total amount of migration
+                          data reported by the source runtime.
+                        format: int64
+                        type: integer
+                      iteration:
+                        description: Iteration is the current migration iteration
+                          reported by the source runtime.
+                        format: int32
+                        type: integer
+                    type: object
                 type: object
               migrationTransport:
                 description: This represents the migration transport
@@ -4459,7 +4889,9 @@ spec:
                         checksum:
                           description: Checksum is the checksum of the rootdisk or
                             kernel artifacts inside the containerdisk
-                          format: int32
+                          format: int64
+                          maximum: 4294967295
+                          minimum: 0
                           type: integer
                       type: object
                     hotplugVolume:
@@ -4582,8 +5014,3 @@ spec:
         type: object
     served: true
     storage: true
-# IMPORTANT! Do not add status subresource, as it breaks the status update
-# in Kubevirt components.
-# Delete this precaution when future Kubevirt updates add status subresource.
-#      subresources:
-#        status: {}

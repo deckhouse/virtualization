@@ -105,7 +105,7 @@ var _ = Describe("LifeCycleHandler hotplug pod errors", func() {
 			},
 		}
 		pod := newContainerCreatingPod(vm, "vm-pod", map[string]string{
-			virtv1.VirtualMachineNameLabel: vm.Name,
+			virtv1.DeprecatedVirtualMachineNameLabel: vm.Name,
 		})
 		event := newVolumeErrorEvent(vm, pod.Name)
 
@@ -178,7 +178,7 @@ var _ = Describe("LifeCycleHandler hotplug pod errors", func() {
 			},
 		}
 		pod := newContainerCreatingPod(vm, "vm-pod", map[string]string{
-			virtv1.VirtualMachineNameLabel: vm.Name,
+			virtv1.DeprecatedVirtualMachineNameLabel: vm.Name,
 		})
 		pod.Status.Phase = corev1.PodRunning
 		pod.Status.ContainerStatuses = nil
@@ -201,7 +201,7 @@ var _ = Describe("LifeCycleHandler hotplug pod errors", func() {
 			},
 		}
 		pod := newContainerCreatingPod(vm, "vm-pod", map[string]string{
-			virtv1.VirtualMachineNameLabel: vm.Name,
+			virtv1.DeprecatedVirtualMachineNameLabel: vm.Name,
 		})
 		event := newVolumeErrorEvent(vm, pod.Name)
 		event.Reason = "FailedScheduling"

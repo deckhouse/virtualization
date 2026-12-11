@@ -41,6 +41,8 @@ var KubevirtRewriteRules = &rewriter.RewriteRules{
 			// Special cases.
 			{Original: "node-labeller.kubevirt.io/skip-node", Renamed: "node-labeller." + rootPrefix + "/skip-node"},
 			{Original: "node-labeller.kubevirt.io/obsolete-host-model", Renamed: "node-labeller." + internalPrefix + "/obsolete-host-model"},
+			// A label key without a prefix: prefix rules do not apply to it.
+			{Original: "kubevirt.io.virt-export-service", Renamed: "virt-export-service.kubevirt." + internalPrefix},
 			{
 				Original: "app.kubernetes.io/managed-by", OriginalValue: "virt-operator",
 				Renamed: "app.kubernetes.io/managed-by", RenamedValue: "virt-operator-internal-virtualization",
@@ -50,7 +52,7 @@ var KubevirtRewriteRules = &rewriter.RewriteRules{
 				Renamed: "app.kubernetes.io/managed-by", RenamedValue: "kubevirt-operator-internal-virtualization",
 			},
 		},
-		Prefixes: []rewriter.MetadataReplaceRule{
+		Prefixes: append([]rewriter.MetadataReplaceRule{
 			// KubeVirt related labels.
 			{Original: "kubevirt.io", Renamed: "kubevirt." + internalPrefix},
 			{Original: "prometheus.kubevirt.io", Renamed: "prometheus.kubevirt." + internalPrefix},
@@ -68,20 +70,46 @@ var KubevirtRewriteRules = &rewriter.RewriteRules{
 			{Original: "host-model-required-features.node.kubevirt.io", Renamed: "host-model-required-features." + nodePrefix},
 			{Original: "hyperv.node.kubevirt.io", Renamed: "hyperv." + nodePrefix},
 			{Original: "machine-type.node.kubevirt.io", Renamed: "machine-type." + nodePrefix},
-		},
+		}, kubevirtMetadataPrefixes...),
 	},
 	Annotations: rewriter.MetadataReplace{
-		Prefixes: []rewriter.MetadataReplaceRule{
+		Prefixes: append([]rewriter.MetadataReplaceRule{
 			// KubeVirt related annotations.
 			{Original: "kubevirt.io", Renamed: "kubevirt." + internalPrefix},
 			{Original: "certificates.kubevirt.io", Renamed: "certificates.kubevirt." + internalPrefix},
-		},
+		}, kubevirtMetadataPrefixes...),
 	},
 	Finalizers: rewriter.MetadataReplace{
-		Prefixes: []rewriter.MetadataReplaceRule{
+		Prefixes: append([]rewriter.MetadataReplaceRule{
 			{Original: "kubevirt.io", Renamed: "kubevirt." + internalPrefix},
-		},
+		}, kubevirtMetadataPrefixes...),
 	},
+}
+
+// kubevirtMetadataPrefixes are the key prefixes KubeVirt uses for labels, annotations and finalizers,
+// so that none of these keys matches the keys of an upstream KubeVirt in the same cluster.
+// Each prefix is renamed for all three kinds of metadata: whether KubeVirt puts a key into labels,
+// annotations or finalizers is its implementation detail and changes between versions.
+//
+// The cdi.kubevirt.io prefixes are not here on purpose: the module reads the clone strategy
+// from the cdi.kubevirt.io/clone-strategy annotation that storage vendors put on StorageClasses.
+var kubevirtMetadataPrefixes = []rewriter.MetadataReplaceRule{
+	{Original: "alpha.kubevirt.io", Renamed: "alpha.kubevirt." + internalPrefix},
+	{Original: "backup.kubevirt.io", Renamed: "backup.kubevirt." + internalPrefix},
+	{Original: "diskimage.vm.kubevirt.io", Renamed: "diskimage.vm.kubevirt." + internalPrefix},
+	{Original: "hooks.kubevirt.io", Renamed: "hooks.kubevirt." + internalPrefix},
+	{Original: "instancetype.kubevirt.io", Renamed: "instancetype.kubevirt." + internalPrefix},
+	{Original: "np.kubevirt.io", Renamed: "np.kubevirt." + internalPrefix},
+	{Original: "pool.kubevirt.io", Renamed: "pool.kubevirt." + internalPrefix},
+	{Original: "pr.kubevirt.io", Renamed: "pr.kubevirt." + internalPrefix},
+	{Original: "restore.kubevirt.io", Renamed: "restore.kubevirt." + internalPrefix},
+	{Original: "smbios.vm.kubevirt.io", Renamed: "smbios.vm.kubevirt." + internalPrefix},
+	{Original: "snapshot.kubevirt.io", Renamed: "snapshot.kubevirt." + internalPrefix},
+	{Original: "storageclass.kubevirt.io", Renamed: "storageclass.kubevirt." + internalPrefix},
+	{Original: "synchronization.kubevirt.io", Renamed: "synchronization.kubevirt." + internalPrefix},
+	{Original: "template.kubevirt.io", Renamed: "template.kubevirt." + internalPrefix},
+	{Original: "virtualmachineinstancepresets.admission.kubevirt.io", Renamed: "virtualmachineinstancepresets.admission.kubevirt." + internalPrefix},
+	{Original: "vmi.kubevirt.io", Renamed: "vmi.kubevirt." + internalPrefix},
 }
 
 // TODO create generator in golang to produce below rules from KubeVirt sources so proxy can work with future versions.
@@ -163,6 +191,161 @@ var KubevirtAPIGroupsRules = map[string]rewriter.APIGroupRule{
 			},
 		},
 	},
+	"backup.kubevirt.io": {
+		GroupRule: rewriter.GroupRule{
+			Group:            "backup.kubevirt.io",
+			Versions:         []string{"v1alpha1"},
+			PreferredVersion: "v1alpha1",
+			Renamed:          "backup.internal.virtualization.deckhouse.io",
+		},
+		ResourceRules: map[string]rewriter.ResourceRule{
+			// virtualmachinebackups.backup.kubevirt.io
+			"virtualmachinebackups": {
+				Kind:             "VirtualMachineBackup",
+				ListKind:         "VirtualMachineBackupList",
+				Plural:           "virtualmachinebackups",
+				Singular:         "virtualmachinebackup",
+				Versions:         []string{"v1alpha1"},
+				PreferredVersion: "v1alpha1",
+				Categories:       []string{"all"},
+				ShortNames:       []string{"vmbackup", "vmbackups"},
+			},
+			// virtualmachinebackuptrackers.backup.kubevirt.io
+			"virtualmachinebackuptrackers": {
+				Kind:             "VirtualMachineBackupTracker",
+				ListKind:         "VirtualMachineBackupTrackerList",
+				Plural:           "virtualmachinebackuptrackers",
+				Singular:         "virtualmachinebackuptracker",
+				Versions:         []string{"v1alpha1"},
+				PreferredVersion: "v1alpha1",
+				Categories:       []string{"all"},
+				ShortNames:       []string{"vmbackuptracker", "vmbackuptrackers"},
+			},
+		},
+	},
+	// The module does not run CDI any more, but the cdi groups stay renamed: KubeVirt detects CDI
+	// by the DataVolume CRD in cdi.kubevirt.io, so without these rules it would take an upstream CDI
+	// installed in the same cluster for its own and watch its objects.
+	"cdi.kubevirt.io": {
+		GroupRule: rewriter.GroupRule{
+			Group:            "cdi.kubevirt.io",
+			Versions:         []string{"v1beta1"},
+			PreferredVersion: "v1beta1",
+			Renamed:          "cdi." + internalPrefix,
+		},
+		ResourceRules: map[string]rewriter.ResourceRule{
+			// cdiconfigs.cdi.kubevirt.io
+			"cdiconfigs": {
+				Kind:             "CDIConfig",
+				ListKind:         "CDIConfigList",
+				Plural:           "cdiconfigs",
+				Singular:         "cdiconfig",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+			// cdis.cdi.kubevirt.io
+			"cdis": {
+				Kind:             "CDI",
+				ListKind:         "CDIList",
+				Plural:           "cdis",
+				Singular:         "cdi",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{"cdi", "cdis"},
+			},
+			// dataimportcrons.cdi.kubevirt.io
+			"dataimportcrons": {
+				Kind:             "DataImportCron",
+				ListKind:         "DataImportCronList",
+				Plural:           "dataimportcrons",
+				Singular:         "dataimportcron",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{"all"},
+				ShortNames:       []string{"dic", "dics"},
+			},
+			// datasources.cdi.kubevirt.io
+			"datasources": {
+				Kind:             "DataSource",
+				ListKind:         "DataSourceList",
+				Plural:           "datasources",
+				Singular:         "datasource",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{"all"},
+				ShortNames:       []string{"das"},
+			},
+			// datavolumes.cdi.kubevirt.io
+			"datavolumes": {
+				Kind:             "DataVolume",
+				ListKind:         "DataVolumeList",
+				Plural:           "datavolumes",
+				Singular:         "datavolume",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{"all"},
+				ShortNames:       []string{"dv", "dvs"},
+			},
+			// objecttransfers.cdi.kubevirt.io
+			"objecttransfers": {
+				Kind:             "ObjectTransfer",
+				ListKind:         "ObjectTransferList",
+				Plural:           "objecttransfers",
+				Singular:         "objecttransfer",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{"ot", "ots"},
+			},
+			// storageprofiles.cdi.kubevirt.io
+			"storageprofiles": {
+				Kind:             "StorageProfile",
+				ListKind:         "StorageProfileList",
+				Plural:           "storageprofiles",
+				Singular:         "storageprofile",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+			// volumeclonesources.cdi.kubevirt.io
+			"volumeclonesources": {
+				Kind:             "VolumeCloneSource",
+				ListKind:         "VolumeCloneSourceList",
+				Plural:           "volumeclonesources",
+				Singular:         "volumeclonesource",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+			// volumeimportsources.cdi.kubevirt.io
+			"volumeimportsources": {
+				Kind:             "VolumeImportSource",
+				ListKind:         "VolumeImportSourceList",
+				Plural:           "volumeimportsources",
+				Singular:         "volumeimportsource",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+			// volumeuploadsources.cdi.kubevirt.io
+			"volumeuploadsources": {
+				Kind:             "VolumeUploadSource",
+				ListKind:         "VolumeUploadSourceList",
+				Plural:           "volumeuploadsources",
+				Singular:         "volumeuploadsource",
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+		},
+	},
 	"clone.kubevirt.io": {
 		GroupRule: rewriter.GroupRule{
 			Group:            "clone.kubevirt.io",
@@ -202,6 +385,36 @@ var KubevirtAPIGroupsRules = map[string]rewriter.APIGroupRule{
 				PreferredVersion: "v1alpha1",
 				Categories:       []string{"all"},
 				ShortNames:       []string{"vmexport", "vmexports"},
+			},
+		},
+	},
+	"forklift.cdi.kubevirt.io": {
+		GroupRule: rewriter.GroupRule{
+			Group:            "forklift.cdi.kubevirt.io",
+			Versions:         []string{"v1beta1"},
+			PreferredVersion: "v1beta1",
+			Renamed:          "forklift.cdi." + internalPrefix,
+		},
+		ResourceRules: map[string]rewriter.ResourceRule{
+			// openstackvolumepopulators.forklift.cdi.kubevirt.io
+			"openstackvolumepopulators": {
+				Kind:             "OpenstackVolumePopulator",
+				ListKind:         "OpenstackVolumePopulatorList",
+				Plural:           "openstackvolumepopulators",
+				Singular:         "openstackvolumepopulator",
+				ShortNames:       []string{"osvp", "osvps"},
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
+			},
+			// ovirtvolumepopulators.forklift.cdi.kubevirt.io
+			"ovirtvolumepopulators": {
+				Kind:             "OvirtVolumePopulator",
+				ListKind:         "OvirtVolumePopulatorList",
+				Plural:           "ovirtvolumepopulators",
+				Singular:         "ovirtvolumepopulator",
+				ShortNames:       []string{"ovvp", "ovvps"},
+				Versions:         []string{"v1beta1"},
+				PreferredVersion: "v1beta1",
 			},
 		},
 	},
@@ -280,6 +493,27 @@ var KubevirtAPIGroupsRules = map[string]rewriter.APIGroupRule{
 			},
 		},
 	},
+	"plugin.kubevirt.io": {
+		GroupRule: rewriter.GroupRule{
+			Group:            "plugin.kubevirt.io",
+			Versions:         []string{"v1alpha1"},
+			PreferredVersion: "v1alpha1",
+			Renamed:          "plugin.internal.virtualization.deckhouse.io",
+		},
+		ResourceRules: map[string]rewriter.ResourceRule{
+			// plugins.plugin.kubevirt.io
+			"plugins": {
+				Kind:             "Plugin",
+				ListKind:         "PluginList",
+				Plural:           "plugins",
+				Singular:         "plugin",
+				Versions:         []string{"v1alpha1"},
+				PreferredVersion: "v1alpha1",
+				Categories:       []string{},
+				ShortNames:       []string{},
+			},
+		},
+	},
 	"pool.kubevirt.io": {
 		GroupRule: rewriter.GroupRule{
 			Group:            "pool.kubevirt.io",
@@ -341,6 +575,40 @@ var KubevirtAPIGroupsRules = map[string]rewriter.APIGroupRule{
 				PreferredVersion: "v1alpha1",
 				Categories:       []string{"all"},
 				ShortNames:       []string{"vmsnapshot", "vmsnapshots"},
+			},
+		},
+	},
+	// The Template feature gate is disabled, but virt-operator grants permissions on this group
+	// to its own roles and virt-controller.
+	"template.kubevirt.io": {
+		GroupRule: rewriter.GroupRule{
+			Group:            "template.kubevirt.io",
+			Versions:         []string{"v1alpha1", "v1beta1"},
+			PreferredVersion: "v1beta1",
+			Renamed:          "template.internal.virtualization.deckhouse.io",
+		},
+		ResourceRules: map[string]rewriter.ResourceRule{
+			// virtualmachinetemplaterequests.template.kubevirt.io
+			"virtualmachinetemplaterequests": {
+				Kind:             "VirtualMachineTemplateRequest",
+				ListKind:         "VirtualMachineTemplateRequestList",
+				Plural:           "virtualmachinetemplaterequests",
+				Singular:         "virtualmachinetemplaterequest",
+				Versions:         []string{"v1alpha1", "v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{"vmtr", "vmtrs"},
+			},
+			// virtualmachinetemplates.template.kubevirt.io
+			"virtualmachinetemplates": {
+				Kind:             "VirtualMachineTemplate",
+				ListKind:         "VirtualMachineTemplateList",
+				Plural:           "virtualmachinetemplates",
+				Singular:         "virtualmachinetemplate",
+				Versions:         []string{"v1alpha1", "v1beta1"},
+				PreferredVersion: "v1beta1",
+				Categories:       []string{},
+				ShortNames:       []string{"vmt", "vmts"},
 			},
 		},
 	},
@@ -445,6 +713,21 @@ var KubevirtWebhooks = map[string]rewriter.WebhookRule{
 		Path:     "/kubevirt-validate-delete",
 		Group:    "kubevirt.io",
 		Resource: "kubevirts",
+	},
+	"/virtualmachinebackups-validate": {
+		Path:     "/virtualmachinebackups-validate",
+		Group:    "backup.kubevirt.io",
+		Resource: "virtualmachinebackups",
+	},
+	"/virtualmachinebackuptrackers-validate": {
+		Path:     "/virtualmachinebackuptrackers-validate",
+		Group:    "backup.kubevirt.io",
+		Resource: "virtualmachinebackuptrackers",
+	},
+	"/plugin-validate": {
+		Path:     "/plugin-validate",
+		Group:    "plugin.kubevirt.io",
+		Resource: "plugins",
 	},
 	"/kubevirt-validate-update": {
 		Path:     "/kubevirt-validate-update",

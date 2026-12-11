@@ -64,7 +64,7 @@ var _ = Describe("SyncKvvmHandler network sync across migration pods", func() {
 				Name:        podName,
 				Namespace:   namespace,
 				UID:         uid,
-				Labels:      map[string]string{virtv1.VirtualMachineNameLabel: vmName},
+				Labels:      map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vmName},
 				Annotations: map[string]string{annotations.AnnNetworksSpec: networksSpec},
 			},
 			Spec:   corev1.PodSpec{NodeName: node},
@@ -254,7 +254,7 @@ var _ = Describe("SyncKvvmHandler tap-provision-by-dvp pod annotation gating", f
 				Name:      podName,
 				Namespace: namespace,
 				UID:       podUID,
-				Labels:    map[string]string{virtv1.VirtualMachineNameLabel: vmName},
+				Labels:    map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vmName},
 				Annotations: map[string]string{
 					annotations.AnnNetworksSpec:               desiredSpec,
 					annotations.AnnTapProvisionByDVPSupported: "true",
@@ -495,7 +495,7 @@ var _ = Describe("SyncKvvmHandler network detach ordering", func() {
 				Name:      podName,
 				Namespace: namespace,
 				UID:       podUID,
-				Labels:    map[string]string{virtv1.VirtualMachineNameLabel: vmName},
+				Labels:    map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vmName},
 				Annotations: map[string]string{
 					annotations.AnnNetworksSpec:               networksSpec,
 					annotations.AnnTapProvisionByDVPSupported: "true",

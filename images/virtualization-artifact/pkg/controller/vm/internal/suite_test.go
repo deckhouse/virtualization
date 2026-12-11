@@ -112,7 +112,7 @@ func newEmptyPOD(name, vmName string) *corev1.Pod {
 			Name:      name,
 			Namespace: "default",
 			Labels: map[string]string{
-				virtv1.VirtualMachineNameLabel: vmName,
+				virtv1.DeprecatedVirtualMachineNameLabel: vmName,
 			},
 		},
 	}

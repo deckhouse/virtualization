@@ -77,7 +77,7 @@ var _ = Describe("NetworkInterfaceHandler", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        podName,
 				Namespace:   namespace,
-				Labels:      map[string]string{virtv1.VirtualMachineNameLabel: name},
+				Labels:      map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: name},
 				UID:         podUID,
 				Annotations: map[string]string{},
 			},

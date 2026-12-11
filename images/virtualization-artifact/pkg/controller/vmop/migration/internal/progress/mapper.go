@@ -59,8 +59,8 @@ func BuildRecord(vmop *v1alpha2.VirtualMachineOperation, mig *virtv1.VirtualMach
 		record.DataProcessedMiB = mapDataProcessedMiB(state)
 
 		record.DataRemainingMiB = mapDataRemainingMiB(state)
-		if state.MigrationConfiguration != nil && state.MigrationConfiguration.AllowAutoConverge != nil {
-			record.AutoConverge = *state.MigrationConfiguration.AllowAutoConverge
+		if state.VMIMConfigurationOptions != nil && state.VMIMConfigurationOptions.AllowAutoConverge != nil {
+			record.AutoConverge = *state.VMIMConfigurationOptions.AllowAutoConverge
 		}
 	}
 

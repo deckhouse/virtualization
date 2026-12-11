@@ -81,7 +81,7 @@ func (m *podGCManager) ShouldBeDeleted(obj client.Object) bool {
 		return false
 	}
 
-	if _, hasLabel := pod.Labels[virtv1.VirtualMachineNameLabel]; !hasLabel {
+	if _, hasLabel := pod.Labels[virtv1.DeprecatedVirtualMachineNameLabel]; !hasLabel {
 		return false
 	}
 
@@ -91,7 +91,7 @@ func (m *podGCManager) ShouldBeDeleted(obj client.Object) bool {
 func (m *podGCManager) ListForDelete(ctx context.Context, now time.Time) ([]client.Object, error) {
 	podList := &corev1.PodList{}
 
-	err := m.client.List(ctx, podList, client.HasLabels{virtv1.VirtualMachineNameLabel})
+	err := m.client.List(ctx, podList, client.HasLabels{virtv1.DeprecatedVirtualMachineNameLabel})
 	if err != nil {
 		return nil, err
 	}
@@ -110,5 +110,5 @@ func (m *podGCManager) getIndex(obj client.Object) string {
 		return ""
 	}
 
-	return pod.Namespace + "/" + pod.Labels[virtv1.VirtualMachineNameLabel]
+	return pod.Namespace + "/" + pod.Labels[virtv1.DeprecatedVirtualMachineNameLabel]
 }

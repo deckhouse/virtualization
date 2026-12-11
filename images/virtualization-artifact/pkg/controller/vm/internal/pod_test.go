@@ -54,7 +54,7 @@ var _ = Describe("PodHandler", func() {
 				Namespace:         namespace,
 				UID:               uid,
 				CreationTimestamp: created,
-				Labels:            map[string]string{virtv1.VirtualMachineNameLabel: vmName},
+				Labels:            map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vmName},
 				Finalizers:        []string{v1alpha2.FinalizerPodProtection},
 			},
 			Spec:   corev1.PodSpec{NodeName: node},

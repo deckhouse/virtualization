@@ -19,7 +19,6 @@ package kvbuilder
 import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
@@ -54,13 +53,13 @@ var _ = Describe("PCI", func() {
 	// addDeviceClaim adds a claim and its host device the way a typo in the spec,
 	// a release before the d8v- prefix or the hotplug of a USB device leaves them in the virtual machine.
 	addDeviceClaim := func(spec *virtv1.VirtualMachineInstanceSpec, claimName, deviceName string, hotpluggable bool) {
-		spec.ResourceClaims = append(spec.ResourceClaims, virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{Name: claimName, ResourceClaimTemplateName: ptr.To(claimName + "-template")},
-			Hotpluggable:     hotpluggable,
+		spec.ResourceClaims = append(spec.ResourceClaims, virtv1.VirtualMachineInstanceResourceClaim{
+			Name: claimName, ResourceClaimTemplateName: ptr.To(claimName + "-template"),
+			Hotpluggable: hotpluggable,
 		})
 		spec.Domain.Devices.HostDevices = append(spec.Domain.Devices.HostDevices, virtv1.HostDevice{
 			Name:         claimName,
-			ClaimRequest: &virtv1.ClaimRequest{ClaimName: ptr.To(claimName), RequestName: ptr.To("req-" + deviceName)},
+			ClaimRequest: &virtv1.ClaimRequest{ClaimName: claimName, RequestName: "req-" + deviceName},
 		})
 	}
 
@@ -81,12 +80,12 @@ var _ = Describe("PCI", func() {
 		kvvm.SetPCIDevices([]v1alpha2.PCIDeviceSpecRef{{Name: "pci-a"}}, nil)
 		res := kvvm.GetResource()
 
-		Expect(res.Spec.Template.Spec.ResourceClaims).To(ConsistOf(virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{Name: "d8v-pci-a", ResourceClaimTemplateName: ptr.To("d8v-pci-a-template")},
+		Expect(res.Spec.Template.Spec.ResourceClaims).To(ConsistOf(virtv1.VirtualMachineInstanceResourceClaim{
+			Name: "d8v-pci-a", ResourceClaimTemplateName: ptr.To("d8v-pci-a-template"),
 		}))
 		Expect(res.Spec.Template.Spec.Domain.Devices.HostDevices).To(ConsistOf(virtv1.HostDevice{
 			Name:         "d8v-pci-a",
-			ClaimRequest: &virtv1.ClaimRequest{ClaimName: ptr.To("d8v-pci-a"), RequestName: ptr.To("req-pci-a")},
+			ClaimRequest: &virtv1.ClaimRequest{ClaimName: "d8v-pci-a", RequestName: "req-pci-a"},
 		}))
 		Expect(HasLegacyPCIClaims(res)).To(BeFalse())
 	})
@@ -110,8 +109,8 @@ var _ = Describe("PCI", func() {
 		kvvm := newKVVM()
 		spec := &kvvm.Resource.Spec.Template.Spec
 		spec.ResourceClaims = append(spec.ResourceClaims,
-			virtv1.ResourceClaim{PodResourceClaim: corev1.PodResourceClaim{Name: "gpu-0", ResourceClaimTemplateName: ptr.To("vm-a-0-12345678")}},
-			virtv1.ResourceClaim{PodResourceClaim: corev1.PodResourceClaim{Name: "un-net", ResourceClaimTemplateName: ptr.To("d8-sdn-net")}},
+			virtv1.VirtualMachineInstanceResourceClaim{Name: "gpu-0", ResourceClaimTemplateName: ptr.To("vm-a-0-12345678")},
+			virtv1.VirtualMachineInstanceResourceClaim{Name: "un-net", ResourceClaimTemplateName: ptr.To("d8-sdn-net")},
 		)
 
 		kvvm.SetPCIDevices(nil, nil)

@@ -115,7 +115,7 @@ var _ = Describe("TestDynamicSettingsHandler", func() {
 			_, err := h.Handle(ctx, kvvmi)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration).ShouldNot(BeNil(), "Should set migrationConfiguration")
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions).ShouldNot(BeNil(), "Should set migrationConfiguration")
 		})
 
 		It("Should propagate DisableTLS from KubeVirt config", func() {
@@ -133,9 +133,9 @@ var _ = Describe("TestDynamicSettingsHandler", func() {
 			_, err := h.Handle(ctx, kvvmi)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration).ShouldNot(BeNil(), "Should set migrationConfiguration")
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration.DisableTLS).ShouldNot(BeNil(), "Should propagate DisableTLS")
-			Expect(*kvvmi.Status.MigrationState.MigrationConfiguration.DisableTLS).To(BeTrue())
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions).ShouldNot(BeNil(), "Should set migrationConfiguration")
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions.DisableTLS).ShouldNot(BeNil(), "Should propagate DisableTLS")
+			Expect(*kvvmi.Status.MigrationState.VMIMConfigurationOptions.DisableTLS).To(BeTrue())
 		})
 	})
 
@@ -153,7 +153,7 @@ var _ = Describe("TestDynamicSettingsHandler", func() {
 			_, err := h.Handle(ctx, kvvmi)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration).Should(BeNil(), "Should not set migrationConfiguration")
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions).Should(BeNil(), "Should not set migrationConfiguration")
 		})
 	})
 
@@ -172,8 +172,8 @@ var _ = Describe("TestDynamicSettingsHandler", func() {
 			_, err := h.Handle(ctx, kvvmi)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration).ShouldNot(BeNil(), "Should set migrationConfiguration")
-			Expect(kvvmi.Status.MigrationState.MigrationConfiguration.AllowAutoConverge).Should(Equal(force))
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions).ShouldNot(BeNil(), "Should set migrationConfiguration")
+			Expect(kvvmi.Status.MigrationState.VMIMConfigurationOptions.AllowAutoConverge).Should(Equal(force))
 		},
 		Entry("Should enable autoConverge for PreferSafe policy and force=true", v1alpha2.PreferSafeMigrationPolicy, ptr.To(true)),
 		Entry("Should disable autoConverge for PreferForced policy and force=false", v1alpha2.PreferForcedMigrationPolicy, ptr.To(false)),

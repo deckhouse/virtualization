@@ -661,7 +661,7 @@ var _ = Describe("USBDeviceAttachHandler", func() {
 			Spec: virtv1.VirtualMachineSpec{
 				Template: &virtv1.VirtualMachineInstanceTemplateSpec{
 					Spec: virtv1.VirtualMachineInstanceSpec{
-						ResourceClaims: []virtv1.ResourceClaim{{PodResourceClaim: corev1.PodResourceClaim{Name: usbDeviceName}}},
+						ResourceClaims: []virtv1.VirtualMachineInstanceResourceClaim{{Name: usbDeviceName}},
 					},
 				},
 			},

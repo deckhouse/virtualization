@@ -1651,7 +1651,7 @@
           },
           "editorMode": "code",
           "exemplar": false,
-          "expr": "max by (namespace, name) (\n  quantile_over_time(0.9, d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}[$__range])\n)",
+          "expr": "quantile_over_time(0.9, (\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_migration_dirty_memory_rate_bytes{namespace=~\"$namespace\"}\n)\nor\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}\n)\n)[$__range:$__interval])",
           "format": "table",
           "hide": false,
           "instant": true,
@@ -3346,7 +3346,7 @@
                 "uid": "${ds_prometheus}"
               },
               "editorMode": "code",
-              "expr": "max by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}\n)",
+              "expr": "max by (namespace, name) (\n  d8_virtualization_virtualmachine_migration_dirty_memory_rate_bytes{namespace=~\"$namespace\"}\n)\nor\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}\n)",
               "hide": false,
               "instant": false,
               "legendFormat": "{{ name }}",
@@ -3359,7 +3359,7 @@
                 "uid": "${ds_prometheus}"
               },
               "editorMode": "code",
-              "expr": "sum (\n  max by (namespace, name) (\n    d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}\n  )\n)",
+              "expr": "sum (\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_migration_dirty_memory_rate_bytes{namespace=~\"$namespace\"}\n)\nor\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=~\"$namespace\"}\n)\n)",
               "hide": false,
               "instant": false,
               "legendFormat": "Total",

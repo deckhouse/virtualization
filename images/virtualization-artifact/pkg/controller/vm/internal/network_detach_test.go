@@ -123,7 +123,7 @@ var _ = Describe("SyncKvvmHandler network detach corner cases", func() {
 				Name:        podName,
 				Namespace:   namespace,
 				UID:         podUID,
-				Labels:      map[string]string{virtv1.VirtualMachineNameLabel: vmName},
+				Labels:      map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vmName},
 				Annotations: anns,
 			},
 			Spec:   corev1.PodSpec{NodeName: nodeName},

@@ -957,7 +957,7 @@ func (b *KVVM) SetOSType(osType v1alpha2.OsType) error {
 		b.Resource.Spec.Template.Spec.Domain.Devices.UseVirtioTransitional = nil
 		b.Resource.Spec.Template.Spec.Domain.Features = &virtv1.Features{
 			ACPI: virtv1.FeatureState{Enabled: ptr.To(true)},
-			APIC: &virtv1.FeatureAPIC{Enabled: ptr.To(true)},
+			APIC: &virtv1.FeatureAPIC{FeatureState: virtv1.FeatureState{Enabled: ptr.To(true)}},
 			SMM:  &virtv1.FeatureState{Enabled: ptr.To(true)},
 			Hyperv: &virtv1.FeatureHyperv{
 				Frequencies:     &virtv1.FeatureState{Enabled: ptr.To(true)},
@@ -967,10 +967,10 @@ func (b *KVVM) SetOSType(osType v1alpha2.OsType) error {
 				Reset:           &virtv1.FeatureState{Enabled: ptr.To(true)},
 				Runtime:         &virtv1.FeatureState{Enabled: ptr.To(true)},
 				Spinlocks: &virtv1.FeatureSpinlocks{
-					Enabled: ptr.To(true),
-					Retries: ptr.To[uint32](8191),
+					FeatureState: virtv1.FeatureState{Enabled: ptr.To(true)},
+					Retries:      ptr.To[uint32](8191),
 				},
-				TLBFlush: &virtv1.FeatureState{Enabled: ptr.To(true)},
+				TLBFlush: &virtv1.TLBFlush{FeatureState: virtv1.FeatureState{Enabled: ptr.To(true)}},
 				VAPIC:    &virtv1.FeatureState{Enabled: ptr.To(true)},
 				VPIndex:  &virtv1.FeatureState{Enabled: ptr.To(true)},
 			},
@@ -979,8 +979,8 @@ func (b *KVVM) SetOSType(osType v1alpha2.OsType) error {
 		if !b.opts.DisableHypervSyNIC {
 			b.Resource.Spec.Template.Spec.Domain.Features.Hyperv.SyNIC = &virtv1.FeatureState{Enabled: ptr.To(true)}
 			b.Resource.Spec.Template.Spec.Domain.Features.Hyperv.SyNICTimer = &virtv1.SyNICTimer{
-				Enabled: ptr.To(true),
-				Direct:  &virtv1.FeatureState{Enabled: ptr.To(true)},
+				FeatureState: virtv1.FeatureState{Enabled: ptr.To(true)},
+				Direct:       &virtv1.FeatureState{Enabled: ptr.To(true)},
 			}
 		}
 
@@ -1020,7 +1020,7 @@ func (b *KVVM) SetOSType(osType v1alpha2.OsType) error {
 		b.Resource.Spec.Template.Spec.Domain.Devices.UseVirtioTransitional = ptr.To(true)
 		b.Resource.Spec.Template.Spec.Domain.Features = &virtv1.Features{
 			ACPI: virtv1.FeatureState{Enabled: ptr.To(true)},
-			APIC: &virtv1.FeatureAPIC{Enabled: ptr.To(true)},
+			APIC: &virtv1.FeatureAPIC{FeatureState: virtv1.FeatureState{Enabled: ptr.To(true)}},
 			// SMM is only available on q35 in QEMU: keeping it enabled on i440fx
 			// prevents the domain from starting.
 			SMM: &virtv1.FeatureState{Enabled: ptr.To(false)},
@@ -1141,7 +1141,7 @@ func (b *KVVM) SetUnderlayNetworkDevices(specs network.InterfaceSpecList) {
 
 		return strings.HasPrefix(name, network.UnderlayDeviceName(""))
 	}
-	templateSpec.ResourceClaims = slices.DeleteFunc(templateSpec.ResourceClaims, func(claim virtv1.ResourceClaim) bool {
+	templateSpec.ResourceClaims = slices.DeleteFunc(templateSpec.ResourceClaims, func(claim virtv1.VirtualMachineInstanceResourceClaim) bool {
 		return isStaleUnderlayName(claim.Name)
 	})
 	templateSpec.Domain.Devices.HostDevices = slices.DeleteFunc(templateSpec.Domain.Devices.HostDevices, func(dev virtv1.HostDevice) bool {
@@ -1149,15 +1149,13 @@ func (b *KVVM) SetUnderlayNetworkDevices(specs network.InterfaceSpecList) {
 	})
 
 	for name, spec := range desired {
-		claim := virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{
-				Name:                      name,
-				ResourceClaimTemplateName: ptr.To(network.SDNResourceClaimTemplateName(spec.Name)),
-			},
+		claim := virtv1.VirtualMachineInstanceResourceClaim{
+			Name:                      name,
+			ResourceClaimTemplateName: ptr.To(network.SDNResourceClaimTemplateName(spec.Name)),
 		}
 		templateSpec.ResourceClaims = array.SetArrayElem(
 			templateSpec.ResourceClaims, claim,
-			func(v1, v2 virtv1.ResourceClaim) bool {
+			func(v1, v2 virtv1.VirtualMachineInstanceResourceClaim) bool {
 				return v1.Name == v2.Name
 			}, true,
 		)
@@ -1165,8 +1163,8 @@ func (b *KVVM) SetUnderlayNetworkDevices(specs network.InterfaceSpecList) {
 		dev := virtv1.HostDevice{
 			Name: name,
 			ClaimRequest: &virtv1.ClaimRequest{
-				ClaimName:   ptr.To(name),
-				RequestName: ptr.To(underlayClaimRequestName),
+				ClaimName:   name,
+				RequestName: underlayClaimRequestName,
 			},
 		}
 		templateSpec.Domain.Devices.HostDevices = array.SetArrayElem(

@@ -448,7 +448,7 @@ func createObjectsForPowerstateTest(namespacedVirtualMachine types.NamespacedNam
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      podName,
 			Namespace: namespacedVirtualMachine.Namespace,
-			Labels:    map[string]string{virtv1.VirtualMachineNameLabel: namespacedVirtualMachine.Name},
+			Labels:    map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: namespacedVirtualMachine.Name},
 			UID:       podUID,
 		},
 		Spec: corev1.PodSpec{

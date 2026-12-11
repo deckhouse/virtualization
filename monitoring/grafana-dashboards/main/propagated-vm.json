@@ -3969,7 +3969,7 @@
                 "uid": "${ds_prometheus}"
               },
               "editorMode": "code",
-              "expr": "max by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=\"$namespace\", name=\"$name\"}\n)",
+              "expr": "max by (namespace, name) (\n  d8_virtualization_virtualmachine_migration_dirty_memory_rate_bytes{namespace=\"$namespace\", name=\"$name\"}\n)\nor\nmax by (namespace, name) (\n  d8_virtualization_virtualmachine_dirty_rate_bytes_per_second{namespace=\"$namespace\", name=\"$name\"}\n)",
               "hide": false,
               "instant": false,
               "legendFormat": "Changed memory",

@@ -107,7 +107,7 @@ func IsVMActive(ctx context.Context, c client.Client, vm v1alpha2.VirtualMachine
 
 	err = c.List(ctx, &podList, &client.ListOptions{
 		Namespace:     vm.GetNamespace(),
-		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.VirtualMachineNameLabel: vm.GetName()}),
+		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vm.GetName()}),
 	})
 	if err != nil {
 		return false, fmt.Errorf("unable to list virt-launcher Pod for VM %q: %w", vm.GetName(), err)

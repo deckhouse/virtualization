@@ -582,12 +582,12 @@ var _ = Describe("SyncKvvmHandler", func() {
 			lastApplied.PCIDevices = vm.Spec.PCIDevices
 			Expect(commonvm.SetLastAppliedSpec(kvvm, &v1alpha2.VirtualMachine{Spec: *lastApplied})).To(Succeed())
 
-			kvvm.Spec.Template.Spec.ResourceClaims = []virtv1.ResourceClaim{{
-				PodResourceClaim: corev1.PodResourceClaim{Name: "pci-a", ResourceClaimTemplateName: ptr.To("pci-a-template")},
+			kvvm.Spec.Template.Spec.ResourceClaims = []virtv1.VirtualMachineInstanceResourceClaim{{
+				Name: "pci-a", ResourceClaimTemplateName: ptr.To("pci-a-template"),
 			}}
 			kvvm.Spec.Template.Spec.Domain.Devices.HostDevices = []virtv1.HostDevice{{
 				Name:         "pci-a",
-				ClaimRequest: &virtv1.ClaimRequest{ClaimName: ptr.To("pci-a"), RequestName: ptr.To("req-pci-a")},
+				ClaimRequest: &virtv1.ClaimRequest{ClaimName: "pci-a", RequestName: "req-pci-a"},
 			}}
 
 			if restartRequested {
@@ -1042,9 +1042,9 @@ var _ = Describe("SyncKvvmHandler", func() {
 					UID:               podUID,
 					CreationTimestamp: metav1.NewTime(created),
 					Labels: map[string]string{
-						virtv1.AppLabel:                "virt-launcher",
-						virtv1.CreatedByLabel:          string(kvvmi.UID),
-						virtv1.VirtualMachineNameLabel: name,
+						virtv1.AppLabel:                          "virt-launcher",
+						virtv1.CreatedByLabel:                    string(kvvmi.UID),
+						virtv1.DeprecatedVirtualMachineNameLabel: name,
 					},
 				},
 				Spec:   corev1.PodSpec{NodeName: nodeName},

@@ -20,14 +20,21 @@ rules:
   resourceNames:
   - kubevirt-ca
   - kubevirt-export-ca
+  - kubevirt-backup-ca
   - kubevirt-virt-handler-certs
   - kubevirt-virt-handler-server-certs
+  - kubevirt-virt-handler-migration-client-certs
+  - kubevirt-virt-handler-vsock-client-certs
+  - kubevirt-virt-handler-monitoring-client-certs
   - kubevirt-operator-certs
   - kubevirt-virt-api-certs
   - kubevirt-controller-certs
   - kubevirt-exportproxy-certs
   - kubevirt-synchronization-controller-certs
   - kubevirt-synchronization-controller-server-certs
+  - kubevirt-virt-template-api-certs
+  - kubevirt-virt-template-webhook-certs
+  - kubevirt-virt-template-controller-metrics-certs
   resources:
   - secrets
   verbs:
@@ -562,6 +569,87 @@ rules:
   verbs:
   - '*'
 - apiGroups:
+  - backup.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinebackups
+  - internalvirtualizationvirtualmachinebackuptrackers
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+  - deletecollection
+- apiGroups:
+  - backup.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinebackups/finalizers
+  - internalvirtualizationvirtualmachinebackups/status
+  - internalvirtualizationvirtualmachinebackuptrackers/status
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - plugin.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationplugins
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+  - deletecollection
+# virt-operator grants Template permissions to component roles even with the feature gate disabled.
+- apiGroups:
+  - template.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinetemplates
+  - internalvirtualizationvirtualmachinetemplaterequests
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+  - deletecollection
+- apiGroups:
+  - template.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinetemplates/status
+  - internalvirtualizationvirtualmachinetemplaterequests/status
+  verbs:
+  - get
+  - patch
+- apiGroups:
+  - template.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinetemplates/finalizers
+  - internalvirtualizationvirtualmachinetemplaterequests/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - template.internal.virtualization.deckhouse.io
+  resources:
+  - internalvirtualizationvirtualmachinetemplaterequests/source
+  verbs:
+  - create
+- nonResourceURLs:
+  - /metrics
+  verbs:
+  - get
+- apiGroups:
   - pool.internal.virtualization.deckhouse.io
   resources:
   - internalvirtualizationvirtualmachinepools
@@ -598,6 +686,8 @@ rules:
   - virtualmachineinstances/removevolume
   - virtualmachineinstances/addresourceclaim
   - virtualmachineinstances/removeresourceclaim
+  - virtualmachineinstances/backup
+  - virtualmachineinstances/redefine-checkpoint
   - virtualmachineinstances/freeze
   - virtualmachineinstances/unfreeze
   - virtualmachineinstances/softreboot
@@ -851,6 +941,9 @@ rules:
   - virtualmachineinstances/reset
   - virtualmachineinstances/sev/setupsession
   - virtualmachineinstances/sev/injectlaunchsecret
+  - virtualmachineinstances/backup
+  - virtualmachineinstances/redefine-checkpoint
+  - virtualmachineinstances/evacuatecancel
   verbs:
   - update
 - apiGroups:
@@ -873,6 +966,7 @@ rules:
   - virtualmachines/migrate
   - virtualmachines/memorydump
   - virtualmachines/addinterface
+  - virtualmachines/evacuatecancel
   verbs:
   - update
 - apiGroups:
@@ -1004,6 +1098,9 @@ rules:
   - virtualmachineinstances/softreboot
   - virtualmachineinstances/sev/setupsession
   - virtualmachineinstances/sev/injectlaunchsecret
+  - virtualmachineinstances/backup
+  - virtualmachineinstances/redefine-checkpoint
+  - virtualmachineinstances/evacuatecancel
   verbs:
   - update
 - apiGroups:
@@ -1026,6 +1123,7 @@ rules:
   - virtualmachines/migrate
   - virtualmachines/memorydump
   - virtualmachines/addinterface
+  - virtualmachines/evacuatecancel
   verbs:
   - update
 - apiGroups:

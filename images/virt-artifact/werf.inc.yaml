@@ -5,6 +5,33 @@
 {{- $tag := get $.Core $gitRepoName }}
 {{- $version := (split "-" $tag)._0 }}
 
+{{- define "virt-artifact kubevirt-rules git" }}
+- add: {{ .ModuleDir }}/src/kubevirt-rules
+  to: /kubevirt-rules
+  excludePaths:
+  - "*_test.go"
+  stageDependencies:
+    install:
+    - go.mod
+    - go.sum
+    - "*.go"
+{{- end }}
+
+{{- define "virt-artifact use kubevirt-rules" -}}
+# The fork pins the rules of its embedded kube-api-rewriter (virt-handler,
+# virt-controller, synchronization-controller) to a module tag. Build it with the
+# rules of this module revision, the same the kube-api-rewriter sidecars use, so
+# every component renames the same API groups and metadata keys.
+go work edit -replace github.com/deckhouse/virtualization/src/kubevirt-rules=/kubevirt-rules
+{{- end }}
+
+{{- define "virt-artifact check kubevirt-rules" -}}
+if ! go list -m github.com/deckhouse/virtualization/src/kubevirt-rules | grep -q '=> /kubevirt-rules$'; then
+  echo "kubevirt-rules is not taken from the module: $(go list -m github.com/deckhouse/virtualization/src/kubevirt-rules)" >&2
+  exit 1
+fi
+{{- end }}
+
 ---
 image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
 final: false
@@ -17,6 +44,7 @@ shell:
   - |
     echo "Git clone {{ $gitRepoName }} repository..."
     git clone --depth=1 https://gitlab-ci-token:$(cat /run/secrets/CI_JOB_TOKEN)@fox.flant.com/{{ $gitRepoUrl }} --branch {{ $tag }} /src/kubevirt
+    git -C /src/kubevirt log -1 --format='KubeVirt revision: %H'
 
     rm -rf /src/kubevirt/.git
 
@@ -37,6 +65,7 @@ pmPackages:
 - pcre2
 - openssl
 - libvirt libvirt-devel
+- libnbd libnbd-devel
 - clang libbpf-devel
 {{- end -}}
 
@@ -54,6 +83,8 @@ secrets:
   value: {{ .GOPROXY }}
 - id: GOSUMDB
   value: {{ .GOSUMDB }}
+git:
+{{- include "virt-artifact kubevirt-rules git" . }}
 import:
 - image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
   add: /src/kubevirt
@@ -66,9 +97,11 @@ shell:
   - |
     export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
     cd /kubevirt
+    {{- include "virt-artifact use kubevirt-rules" . | nindent 4 }}
 
     go mod download
     go work vendor
+    {{- include "virt-artifact check kubevirt-rules" . | nindent 4 }}
 
   setup:
     - mkdir /kubevirt-binaries
@@ -220,6 +253,7 @@ import:
   to: /kubevirt
   before: install
 git:
+{{- include "virt-artifact kubevirt-rules git" . }}
 - add: {{ .ModuleDir }}/Taskfile.fuzz.yml
   to: /kubevirt/Taskfile.yml
 - add: {{ .ModuleDir }}/images/{{ .ImageName }}/fuzz/protocol_fuzz_test.go
@@ -234,7 +268,9 @@ shell:
   # Regenerate the workspace vendor tree exactly as the production builder does.
   - |
     export GOPROXY="$(cat /run/secrets/GOPROXY)" GOSUMDB="$(cat /run/secrets/GOSUMDB)"
+    {{- include "virt-artifact use kubevirt-rules" . | nindent 4 }}
     go mod download
     go work vendor
+    {{- include "virt-artifact check kubevirt-rules" . | nindent 4 }}
 {{- include "fox module auth cleanup" . | nindent 2 }}
   - chmod -R a+rwX /kubevirt /fuzz/gomod

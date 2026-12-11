@@ -63,7 +63,7 @@ func (w *VolumeEventWatcher) resolveVirtualMachineName(ctx context.Context, pod 
 		return ""
 	}
 
-	if vmName, hasLabel := pod.GetLabels()[virtv1.VirtualMachineNameLabel]; hasLabel {
+	if vmName, hasLabel := pod.GetLabels()[virtv1.DeprecatedVirtualMachineNameLabel]; hasLabel {
 		return vmName
 	}
 

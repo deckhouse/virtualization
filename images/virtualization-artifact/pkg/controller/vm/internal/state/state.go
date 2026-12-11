@@ -202,7 +202,7 @@ func (s *state) Pods(ctx context.Context) (*corev1.PodList, error) {
 
 	err := s.client.List(ctx, &podList, &client.ListOptions{
 		Namespace:     s.vm.Current().GetNamespace(),
-		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.VirtualMachineNameLabel: s.vm.Current().GetName()}),
+		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: s.vm.Current().GetName()}),
 	})
 	if err != nil && !k8serrors.IsNotFound(err) {
 		return nil, fmt.Errorf("unable to list virt-launcher Pod for KubeVirt VM %q: %w", s.vm.Current().GetName(), err)

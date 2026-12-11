@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strings"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
 
@@ -40,7 +39,7 @@ func (b *KVVM) SetPCIDevices(devices []v1alpha2.PCIDeviceSpecRef, kvvmi *virtv1.
 	removedClaims := make(map[string]struct{})
 	b.Resource.Spec.Template.Spec.ResourceClaims = slices.DeleteFunc(
 		b.Resource.Spec.Template.Spec.ResourceClaims,
-		func(claim virtv1.ResourceClaim) bool {
+		func(claim virtv1.VirtualMachineInstanceResourceClaim) bool {
 			if !isPCIClaim(claim) {
 				return false
 			}
@@ -53,11 +52,11 @@ func (b *KVVM) SetPCIDevices(devices []v1alpha2.PCIDeviceSpecRef, kvvmi *virtv1.
 	b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices = slices.DeleteFunc(
 		b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices,
 		func(hostDevice virtv1.HostDevice) bool {
-			if hostDevice.ClaimRequest == nil || hostDevice.ClaimName == nil {
+			if hostDevice.ClaimRequest == nil || hostDevice.ClaimName == "" {
 				return false
 			}
 
-			_, removed := removedClaims[*hostDevice.ClaimName]
+			_, removed := removedClaims[hostDevice.ClaimName]
 
 			return removed
 		},
@@ -74,17 +73,15 @@ func (b *KVVM) SetPCIDevices(devices []v1alpha2.PCIDeviceSpecRef, kvvmi *virtv1.
 			templateName = deviceclaim.LegacyTemplateName(device.Name)
 		}
 
-		b.Resource.Spec.Template.Spec.ResourceClaims = append(b.Resource.Spec.Template.Spec.ResourceClaims, virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{
-				Name:                      claimName,
-				ResourceClaimTemplateName: ptr.To(templateName),
-			},
+		b.Resource.Spec.Template.Spec.ResourceClaims = append(b.Resource.Spec.Template.Spec.ResourceClaims, virtv1.VirtualMachineInstanceResourceClaim{
+			Name:                      claimName,
+			ResourceClaimTemplateName: ptr.To(templateName),
 		})
 		b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices = append(b.Resource.Spec.Template.Spec.Domain.Devices.HostDevices, virtv1.HostDevice{
 			Name: claimName,
 			ClaimRequest: &virtv1.ClaimRequest{
-				ClaimName:   ptr.To(claimName),
-				RequestName: ptr.To(deviceclaim.RequestName(device.Name)),
+				ClaimName:   claimName,
+				RequestName: deviceclaim.RequestName(device.Name),
 			},
 		})
 	}
@@ -95,13 +92,13 @@ func HasLegacyPCIClaims(kvvm *virtv1.VirtualMachine) bool {
 	return slices.ContainsFunc(kvvm.Spec.Template.Spec.ResourceClaims, isLegacyPCIClaim)
 }
 
-func isPCIClaim(claim virtv1.ResourceClaim) bool {
+func isPCIClaim(claim virtv1.VirtualMachineInstanceResourceClaim) bool {
 	return !claim.Hotpluggable &&
 		claim.ResourceClaimTemplateName != nil &&
 		*claim.ResourceClaimTemplateName == deviceclaim.TemplateNameOfClaim(claim.Name)
 }
 
-func isLegacyPCIClaim(claim virtv1.ResourceClaim) bool {
+func isLegacyPCIClaim(claim virtv1.VirtualMachineInstanceResourceClaim) bool {
 	return isPCIClaim(claim) && deviceclaim.DeviceName(claim.Name) == claim.Name
 }
 

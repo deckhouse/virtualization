@@ -262,7 +262,7 @@ func TestBuildRecord_AutoConvergeFromMigrationConfiguration(t *testing.T) {
 	mig := &virtv1.VirtualMachineInstanceMigration{
 		Status: virtv1.VirtualMachineInstanceMigrationStatus{
 			MigrationState: &virtv1.VirtualMachineInstanceMigrationState{
-				MigrationConfiguration: &virtv1.MigrationConfiguration{
+				VMIMConfigurationOptions: &virtv1.VMIMConfigurationOptions{
 					AllowAutoConverge: &allowAutoConverge,
 				},
 			},
@@ -298,7 +298,7 @@ func TestBuildRecord_AutoConverge_False_WhenNotSet(t *testing.T) {
 	migFalse := &virtv1.VirtualMachineInstanceMigration{
 		Status: virtv1.VirtualMachineInstanceMigrationStatus{
 			MigrationState: &virtv1.VirtualMachineInstanceMigrationState{
-				MigrationConfiguration: &virtv1.MigrationConfiguration{
+				VMIMConfigurationOptions: &virtv1.VMIMConfigurationOptions{
 					AllowAutoConverge: &allowAutoConverge,
 				},
 			},

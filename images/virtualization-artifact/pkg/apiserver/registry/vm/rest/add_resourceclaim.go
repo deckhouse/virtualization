@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"net/url"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apiserver/pkg/registry/rest"
 	"k8s.io/utils/ptr"
@@ -108,16 +107,14 @@ func (r AddResourceClaimREST) genMutateRequestHook(opts *subresources.VirtualMac
 		HostDevice: &virtv1.HostDevice{
 			Name: opts.Name,
 			ClaimRequest: &virtv1.ClaimRequest{
-				ClaimName:   ptr.To(opts.Name),
-				RequestName: ptr.To(opts.RequestName),
+				ClaimName:   opts.Name,
+				RequestName: opts.RequestName,
 			},
 		},
-		ResourceClaim: &virtv1.ResourceClaim{
-			PodResourceClaim: corev1.PodResourceClaim{
-				Name:                      opts.Name,
-				ResourceClaimTemplateName: ptr.To(opts.ResourceClaimTemplateName),
-			},
-			Hotpluggable: true,
+		ResourceClaim: &virtv1.VirtualMachineInstanceResourceClaim{
+			Name:                      opts.Name,
+			ResourceClaimTemplateName: ptr.To(opts.ResourceClaimTemplateName),
+			Hotpluggable:              true,
 		},
 		DryRun: opts.DryRun,
 	}

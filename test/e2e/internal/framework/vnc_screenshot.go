@@ -108,9 +108,26 @@ func (f *Framework) saveVMScreenshots(ctx context.Context, dumpDir string) {
 }
 
 func (f *Framework) captureVNCScreenshot(ctx context.Context, vmName, fileName string) error {
+	img, err := f.VNCFramebuffer(ctx, vmName)
+	if err != nil {
+		return err
+	}
+
+	file, err := os.Create(fileName)
+	if err != nil {
+		return fmt.Errorf("create screenshot file: %w", err)
+	}
+	defer file.Close()
+
+	return png.Encode(file, img)
+}
+
+// VNCFramebuffer connects to the VNC display of the VirtualMachine in the test namespace and
+// returns one full frame of its screen.
+func (f *Framework) VNCFramebuffer(ctx context.Context, vmName string) (*image.RGBA, error) {
 	stream, _, err := f.Clients.VirtClient().VirtualMachines(f.Namespace().Name).VNC(ctx, vmName, nil)
 	if err != nil {
-		return fmt.Errorf("open VNC stream: %w", err)
+		return nil, fmt.Errorf("open VNC stream: %w", err)
 	}
 
 	conn := stream.AsConn()
@@ -130,21 +147,11 @@ func (f *Framework) captureVNCScreenshot(ctx context.Context, vmName, fileName s
 
 	select {
 	case res := <-resultChan:
-		if res.err != nil {
-			return res.err
-		}
-
-		file, err := os.Create(fileName)
-		if err != nil {
-			return fmt.Errorf("create screenshot file: %w", err)
-		}
-		defer file.Close()
-
-		return png.Encode(file, res.img)
+		return res.img, res.err
 	case <-time.After(vncScreenshotTimeout):
 		// Unblock the reader goroutine.
 		conn.Close()
-		return fmt.Errorf("timed out after %s", vncScreenshotTimeout)
+		return nil, fmt.Errorf("timed out after %s", vncScreenshotTimeout)
 	}
 }
 

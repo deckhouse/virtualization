@@ -214,7 +214,7 @@ var _ = Describe("BlockDeviceUsage", func() {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "virt-launcher-vm",
 				Namespace: "default",
-				Labels:    map[string]string{virtv1.VirtualMachineNameLabel: "vm"},
+				Labels:    map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: "vm"},
 			},
 			Status: corev1.PodStatus{Phase: corev1.PodRunning},
 		}

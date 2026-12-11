@@ -74,6 +74,8 @@ spec:
         virtOperator: {{ $logVerbosity }}
       featureGates:
       {{- include "kubevirt.featureGates" . | nindent 6 }}
+      disabledFeatureGates:
+      {{- include "kubevirt.disabledFeatureGates" . | nindent 6 }}
     virtualMachineOptions:
       disableSerialConsoleLog: {}
   customizeComponents:
@@ -209,7 +211,10 @@ spec:
     migration-create-validator.kubevirt.io
     migration-policy-validator.kubevirt.io
     migration-update-validator.kubevirt.io
+    plugin-validator.plugin.kubevirt.io
     virt-launcher-eviction-interceptor.kubevirt.io
+    virtualmachinebackup-validator.backup.kubevirt.io
+    virtualmachinebackuptracker-validator.backup.kubevirt.io
     virtualmachineclusterinstancetype-validator.instancetype.kubevirt.io
     virtualmachineclusterpreference-validator.instancetype.kubevirt.io
     virtualmachineexport-validator.export.kubevirt.io

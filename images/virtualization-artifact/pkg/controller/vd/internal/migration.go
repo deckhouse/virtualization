@@ -1588,7 +1588,7 @@ func (h MigrationHandler) getActivePods(ctx context.Context, vm *v1alpha2.Virtua
 
 	err := h.client.List(ctx, &podList, &client.ListOptions{
 		Namespace:     vm.GetNamespace(),
-		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.VirtualMachineNameLabel: vm.GetName()}),
+		LabelSelector: labels.SelectorFromSet(map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: vm.GetName()}),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("unable to list pods for virtual machine %q: %w", vm.GetName(), err)

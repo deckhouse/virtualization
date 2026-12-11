@@ -72,18 +72,29 @@ func (f *Framework) saveVMSerialConsoles(ctx context.Context, dumpDir string) {
 	}
 }
 
-// captureSerialConsole opens the serial console, nudges it with a newline and
-// records whatever the guest streams within serialConsoleReadTimeout. A live
-// console never reaches EOF, so a read timeout is the normal path — whatever was
-// buffered is still written.
+// captureSerialConsole records the output of the serial console into fileName. Whatever was
+// read is written even when the read fails, so a partial capture is kept.
 func (f *Framework) captureSerialConsole(ctx context.Context, vmName, fileName string) error {
+	data, err := f.SerialConsoleOutput(ctx, vmName)
+	if werr := os.WriteFile(fileName, data, 0o644); werr != nil {
+		return fmt.Errorf("write serial console file: %w", werr)
+	}
+
+	return err
+}
+
+// SerialConsoleOutput opens the serial console of the VirtualMachine in the test namespace,
+// nudges it with a newline and returns whatever the guest streams within
+// serialConsoleReadTimeout. A live console never reaches EOF, so a read timeout is the normal
+// path — whatever was buffered is still returned.
+func (f *Framework) SerialConsoleOutput(ctx context.Context, vmName string) ([]byte, error) {
 	stream, _, err := f.Clients.VirtClient().VirtualMachines(f.Namespace().Name).SerialConsole(
 		ctx,
 		vmName,
 		&genv1alpha2.SerialConsoleOptions{ConnectionTimeout: serialConsoleConnectTimeout},
 	)
 	if err != nil {
-		return fmt.Errorf("open serial console stream: %w", err)
+		return nil, fmt.Errorf("open serial console stream: %w", err)
 	}
 
 	conn := stream.AsConn()
@@ -111,28 +122,16 @@ func (f *Framework) captureSerialConsole(ctx context.Context, vmName, fileName s
 		resultChan <- result{data: buf.Bytes(), err: copyErr}
 	}()
 
-	writeCaptured := func(data []byte) error {
-		if werr := os.WriteFile(fileName, data, 0o644); werr != nil {
-			return fmt.Errorf("write serial console file: %w", werr)
-		}
-
-		return nil
-	}
-
 	select {
 	case res := <-resultChan:
-		if werr := writeCaptured(res.data); werr != nil {
-			return werr
-		}
-
-		return res.err
+		return res.data, res.err
 	case <-time.After(serialConsoleReadTimeout):
 		// Expected path for a live console: close to unblock the reader, then
-		// persist whatever streamed within the window.
+		// return whatever streamed within the window.
 		conn.Close()
 
 		res := <-resultChan
 
-		return writeCaptured(res.data)
+		return res.data, nil
 	}
 }

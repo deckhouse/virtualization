@@ -424,7 +424,7 @@ var _ = Describe("NetworkInterfaceHandler IPAM integration", func() {
 				Name:        podName,
 				Namespace:   namespace,
 				Annotations: map[string]string{},
-				Labels:      map[string]string{virtv1.VirtualMachineNameLabel: name},
+				Labels:      map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: name},
 			},
 		}
 		vm = &v1alpha2.VirtualMachine{

@@ -99,7 +99,7 @@ func (h *DynamicSettingsHandler) Handle(ctx context.Context, kvvmi *virtv1.Virtu
 
 	conf := livemigration.NewMigrationConfiguration(autoConverge, kvconfig)
 
-	kvvmi.Status.MigrationState.MigrationConfiguration = conf
+	kvvmi.Status.MigrationState.VMIMConfigurationOptions = conf
 
 	log.Debug("Set migrationConfiguration on KVVMI",
 		"migrationConfiguration", livemigration.DumpKVVMIMigrationConfiguration(kvvmi),
@@ -122,7 +122,7 @@ func (h *DynamicSettingsHandler) shouldUpdateMigrationConfiguration(kvvmi *virtv
 	return kvvmi.Status.MigrationState != nil &&
 		!kvvmi.Status.MigrationState.Completed &&
 		!kvvmi.Status.MigrationState.Failed &&
-		kvvmi.Status.MigrationState.MigrationConfiguration == nil
+		kvvmi.Status.MigrationState.VMIMConfigurationOptions == nil
 }
 
 // getVMOPInProgressForVM check if there is at least one VMOP for the same VM in progress phase.
