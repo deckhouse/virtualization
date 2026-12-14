@@ -1,6 +1,6 @@
 module node-labeller
 
-go 1.26.11
+go 1.26.12
 
 require (
 	golang.org/x/sys v0.45.0
