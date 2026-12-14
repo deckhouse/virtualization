@@ -51,13 +51,15 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 
 	BeforeEach(func() { h = peertest.NewPeerMigration() })
 
-	It("uses the preallocated target address and preserves the guest and disk", func() {
+	It("uses the preallocated target address and preserves the guest and disk", func(ctx SpecContext) {
+		h.Context = ctx
 		h.Start()
 		address := h.ReserveAddress(h.Target)
 		h.MigrateAndVerify(address)
 	})
 
-	It("returns immediately after Completed and preserves the guest and disk", func() {
+	It("returns immediately after Completed and preserves the guest and disk", func(ctx SpecContext) {
+		h.Context = ctx
 		h.Start()
 		outboundAddress := h.ReserveAddress(h.Target)
 		returnAddress := h.ReserveAddress(h.Source)
@@ -79,7 +81,9 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 
 	// Regression for https://flant.kaiten.ru/74595165: a returned VM's new instance
 	// was deleted immediately after creation, leaving Start in progress.
-	It("restarts and starts after a round trip with AlwaysOnUnlessStoppedManually", func() {
+	It("restarts and starts after a round trip with AlwaysOnUnlessStoppedManually", func(ctx SpecContext) {
+		h.Context = ctx
+
 		By("Move an AlwaysOn VM to the peer and back without rebooting the guest")
 
 		h.VM.Spec.RunPolicy = v1alpha2.AlwaysOnPolicy
@@ -111,7 +115,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		previousRunningTime := running.LastTransitionTime.Time
 		observer := vmobs.StartObserver(h.Context, h.Source, returned)
 
-		Eventually(func(g Gomega) {
+		Eventually(ctx, func(g Gomega) {
 			g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(returned), returned)).To(Succeed())
 			before := returned.DeepCopy()
 			returned.Spec.RunPolicy = v1alpha2.AlwaysOnUnlessStoppedManually
@@ -154,7 +158,8 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		}
 	})
 
-	DescribeTable("cancels and immediately allows a new move", Label(framework.LabelTolerateFailedMigrations), func(stage string) {
+	DescribeTable("cancels and immediately allows a new move", Label(framework.LabelTolerateFailedMigrations), func(ctx SpecContext, stage string) {
+		h.Context = ctx
 		h.Start()
 		saved := h.Runtime()
 		address := h.ReserveAddress(h.Target)
@@ -172,7 +177,8 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.MigrateAndVerify(address)
 	}, Entry("deleted immediately", "immediate"), Entry("deleted on WaitingForPeer", "preparing"), Entry("deleted during copying", "copying"))
 
-	It("keeps the quota cause on every rejection and succeeds once the quota is raised", Label(framework.LabelTolerateFailedMigrations), func() {
+	It("keeps the quota cause on every rejection and succeeds once the quota is raised", Label(framework.LabelTolerateFailedMigrations), func(ctx SpecContext) {
+		h.Context = ctx
 		h.Start()
 		saved := h.Runtime()
 		address := h.ReserveAddress(h.Target)
@@ -194,13 +200,14 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		}
 
 		Expect(h.Target.GenericClient().Delete(h.Context, quota)).To(Succeed())
-		Eventually(func() bool {
+		Eventually(ctx, func() bool {
 			return apierrors.IsNotFound(h.Target.GenericClient().Get(h.Context, client.ObjectKeyFromObject(quota), &corev1.ResourceQuota{}))
 		}).WithTimeout(framework.ShortTimeout).Should(BeTrue())
 		h.MigrateAndVerify(address)
 	})
 
-	DescribeTable("keeps the source when the receiving workload is deleted", Label(framework.LabelTolerateFailedMigrations), func(kind string) {
+	DescribeTable("keeps the source when the receiving workload is deleted", Label(framework.LabelTolerateFailedMigrations), func(ctx SpecContext, kind string) {
+		h.Context = ctx
 		h.Start()
 		saved := h.Runtime()
 		address := h.ReserveAddress(h.Target)
@@ -220,7 +227,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 
 			var pod *corev1.Pod
 
-			Eventually(func(g Gomega) {
+			Eventually(ctx, func(g Gomega) {
 				pod = getActiveVirtLauncherPod(h.Context, h.Target, h.VM.Name, h.Target.Namespace().Name)
 				g.Expect(pod).NotTo(BeNil())
 			}).WithTimeout(framework.MiddleTimeout).WithPolling(100 * time.Millisecond).Should(Succeed())
@@ -238,7 +245,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 
 		if held != nil {
 			h.AssertFailedKeepsSourceLocked(op, held)
-			h.ReleaseReceiverCleanup(held)
+			h.ReleaseReceiverCleanup(ctx, held)
 		}
 
 		h.AssertRollbackCleanup(address)
@@ -252,7 +259,9 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.MigrateAndVerify(address)
 	}, Entry("the receiving VirtualMachine", "VirtualMachine"), Entry("the receiving launcher pod", "Pod"))
 
-	DescribeTable("retries after a rejected receive once its dependency is fixed", Label(framework.LabelTolerateFailedMigrations), func(conflict string) {
+	DescribeTable("retries after a rejected receive once its dependency is fixed", Label(framework.LabelTolerateFailedMigrations), func(ctx SpecContext, conflict string) {
+		h.Context = ctx
+
 		var (
 			foreign *v1alpha2.VirtualMachine
 			secret  *corev1.Secret
@@ -300,11 +309,12 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.MigrateAndVerify(address)
 	}, Entry("a VM name conflict", "VirtualMachine"), Entry("a missing cloud-init Secret", "Secret"))
 
-	DescribeTable("rejects invalid operations before starting migration", func(stopped bool) {
+	DescribeTable("rejects invalid operations before starting migration", func(ctx SpecContext, stopped bool) {
+		h.Context = ctx
 		if stopped {
 			h.VM.Spec.RunPolicy = v1alpha2.AlwaysOffPolicy
 			Expect(h.Source.CreateWithDeferredDeletion(h.Context, h.Disk, h.VM)).To(Succeed())
-			Eventually(func(g Gomega) {
+			Eventually(ctx, func(g Gomega) {
 				g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(h.VM), h.VM)).To(Succeed())
 				g.Expect(h.VM.Status.Phase).To(Equal(v1alpha2.MachineStopped))
 			}).WithTimeout(framework.LongTimeout).Should(Succeed())
@@ -329,7 +339,8 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		}
 	}, Entry("an unknown peer", false), Entry("a stopped VM", true))
 
-	It("rejects conflicting changes during copying and completes the first operation", func() {
+	It("rejects conflicting changes during copying and completes the first operation", func(ctx SpecContext) {
+		h.Context = ctx
 		h.Start()
 		address := h.ReserveAddress(h.Target)
 		h.RenewAddress(h.Source)
@@ -367,13 +378,14 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		h.AssertPhases(op, v1alpha2.VMOPPhaseCompleted)
 		h.AssertTerminal(op, v1alpha2.VMOPPhaseCompleted)
 	})
-	It("admits a request to receive from a peer cluster through the restricted access policy", func() {
+	It("admits a request to receive from a peer cluster through the restricted access policy", func(ctx SpecContext) {
+		h.Context = ctx
 		// The peering module presents a peer cluster as the service account of its synchronization controller
 		// in the group of the capability it acts for: peering:peer:<peer>:system:serviceaccount:<ns>:<sa>,
 		// with the group peering:peer:<peer>:cap:virtualization. The policy closing the internal API group
 		// must let it write the requests to receive and nothing else; system:masters keeps RBAC out of the
 		// way, so a failure here is the policy and not a missing binding.
-		dst, ctx, peer := h.Target, h.Context, h.Peer
+		dst, peer := h.Target, h.Peer
 		peerUser := "peering:peer:" + peer + ":system:serviceaccount:" + framework.ModuleNamespace + ":kubevirt-internal-virtualization-synchronization-controller"
 		asPeer, err := framework.GetClients().ImpersonatedClient(peerUser,
 			"peering:peer:"+peer+":cap:virtualization", "system:authenticated", "system:masters")
@@ -392,7 +404,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		pairing := []byte(`{"metadata":{"labels":{"` + peer + `.peer.peering.deckhouse.io/virtualization":"true"}}}`)
 		namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: dst.Namespace().Name}}
 
-		Eventually(func(g Gomega) {
+		Eventually(ctx, func(g Gomega) {
 			g.Expect(dst.GenericClient().Patch(ctx, namespace, client.RawPatch(types.MergePatchType, pairing))).To(Succeed())
 			g.Expect(asPeer.Create(ctx, request.DeepCopy(), client.DryRunAll)).To(Succeed())
 			g.Expect(client.IgnoreAlreadyExists(asPeer.Create(ctx, request.DeepCopy()))).To(Succeed())
@@ -414,7 +426,7 @@ var _ = Describe("PeeringMigration", label.EE(), Label(label.SIGCompute, prechec
 		kvvm.SetNamespace(dst.Namespace().Name)
 		kvvm.SetName("policy-check")
 
-		Eventually(func(g Gomega) {
+		Eventually(ctx, func(g Gomega) {
 			g.Expect(dst.GenericClient().Patch(ctx, namespace, client.RawPatch(types.MergePatchType, pairing))).To(Succeed())
 			g.Expect(asPeer.Create(ctx, kvvm.DeepCopy(), client.DryRunAll)).To(MatchError(ContainSubstring("virtualization-restricted-access-policy")))
 		}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "the peer may not write other internal resources")

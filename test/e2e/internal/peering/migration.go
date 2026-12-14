@@ -72,6 +72,7 @@ type PeerMigration struct {
 	Disk                   *v1alpha2.VirtualDisk
 	bootID, serial, marker string
 	histories              map[types.NamespacedName]*migrationHistory
+	phaseHistories         phaseHistories
 	receiverHistory        *phaseHistory
 }
 
@@ -83,16 +84,14 @@ type PeerRuntime struct {
 
 func NewPeerMigration() *PeerMigration {
 	GinkgoHelper()
-	// A BeforeEach SpecContext expires when that node ends; this context must
-	// cover the test body and both namespaces' cleanup as well.
-	ctx, cancel := context.WithCancel(context.Background())
-	DeferCleanup(cancel)
-
-	h := &PeerMigration{Context: ctx, Source: framework.NewFramework("peering-src"), Target: framework.NewFramework("peering-dst"), histories: map[types.NamespacedName]*migrationHistory{}}
+	// Each test sets Context to its own SpecContext after BeforeEach returns.
+	ctx := context.Background()
+	h := &PeerMigration{Source: framework.NewFramework("peering-src"), Target: framework.NewFramework("peering-dst"), histories: map[types.NamespacedName]*migrationHistory{}}
 	DeferCleanup(h.Source.After)
 	h.Source.Before()
 	DeferCleanup(h.Target.After)
 	h.Target.Before()
+	DeferCleanup(h.phaseHistories.stop)
 	h.Peer = h.Target.Namespace().Name
 	secret, err := NewSelfPeerSecret(ctx, h.Source, h.Peer, h.Source.Namespace().Name, h.Target.Namespace().Name)
 	Expect(err).NotTo(HaveOccurred())
@@ -128,7 +127,7 @@ func (h *PeerMigration) ReserveAddress(f *framework.Framework) *v1alpha2.Virtual
 
 	address := object.NewVirtualMachineIPAddress("peer-reserved-", f.Namespace().Name, vmip.WithTypeAuto())
 	Expect(f.CreateWithDeferredDeletion(h.Context, address)).To(Succeed())
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		g.Expect(f.GenericClient().Get(h.Context, client.ObjectKeyFromObject(address), address)).To(Succeed())
 		g.Expect(address.Status.Phase).To(Equal(v1alpha2.VirtualMachineIPAddressPhaseBound))
 		g.Expect(address.Status.Address).NotTo(BeEmpty())
@@ -158,7 +157,7 @@ func (h *PeerMigration) Create(from *framework.Framework, op *v1alpha2.VirtualMa
 
 func (h *PeerMigration) WaitPhase(op *v1alpha2.VirtualMachineOperation, phase v1alpha2.VMOPPhase, timeout time.Duration) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), op)).To(Succeed())
 
 		if op.Status.Phase != phase && (op.Status.Phase == v1alpha2.VMOPPhaseCompleted || op.Status.Phase == v1alpha2.VMOPPhaseFailed) {
@@ -171,7 +170,7 @@ func (h *PeerMigration) WaitPhase(op *v1alpha2.VirtualMachineOperation, phase v1
 
 func (h *PeerMigration) WaitPreparing(op *v1alpha2.VirtualMachineOperation) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), op)).To(Succeed())
 		g.Expect(op.Status.Phase).To(Equal(v1alpha2.VMOPPhaseInProgress))
 		condition := meta.FindStatusCondition(op.Status.Conditions, string(vmopcondition.TypeCompleted))
@@ -186,7 +185,7 @@ func (h *PeerMigration) WaitPreparing(op *v1alpha2.VirtualMachineOperation) {
 // WaitCopying follows runtime state: public VMOP conditions can lag behind a short copy.
 func (h *PeerMigration) WaitCopying(op *v1alpha2.VirtualMachineOperation) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), op)).To(Succeed())
 
 		if op.Status.Phase == v1alpha2.VMOPPhaseCompleted || op.Status.Phase == v1alpha2.VMOPPhaseFailed {
@@ -233,7 +232,7 @@ func (h *PeerMigration) Runtime() PeerRuntime {
 
 func (h *PeerMigration) AssertSource(runtime PeerRuntime) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		vm := &v1alpha2.VirtualMachine{}
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(h.VM), vm)).To(Succeed())
 		g.Expect(vm.Status.Phase).To(Equal(v1alpha2.MachineRunning))
@@ -310,15 +309,15 @@ func (h *PeerMigration) AssertRollbackCleanup(address *v1alpha2.VirtualMachineIP
 		g.Expect(h.Source.RewriteClient().List(h.Context, sourceMigrations, rewrite.InNamespace(h.Source.Namespace().Name))).To(Succeed())
 		g.Expect(sourceMigrations.Items).To(BeEmpty(), "source migrations must not block another VMOP")
 	}
-	Eventually(check).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "rollback cleanup completes")
-	Consistently(check).WithTimeout(peerCleanupStable).WithPolling(framework.PollingInterval).Should(Succeed(), "cleanup remains complete after controller updates")
+	Eventually(h.Context, check).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "rollback cleanup completes")
+	Consistently(h.Context, check).WithTimeout(peerCleanupStable).WithPolling(framework.PollingInterval).Should(Succeed(), "cleanup remains complete after controller updates")
 }
 
 func (h *PeerMigration) CancelAndVerify(op *v1alpha2.VirtualMachineOperation, address *v1alpha2.VirtualMachineIPAddress, runtime PeerRuntime) {
 	GinkgoHelper()
 	Expect(h.Source.GenericClient().Delete(h.Context, op)).To(Succeed())
 	// The operation stays until the receiving VM stops. On a loaded cluster this step takes most of MiddleTimeout.
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		h.expectRemoved(g, h.Source, &v1alpha2.VirtualMachineOperation{ObjectMeta: metav1.ObjectMeta{Name: op.Name, Namespace: op.Namespace}})
 	}).WithTimeout(framework.LongTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "cancelled VMOP is removed")
 	h.AssertRollbackCleanup(address)
@@ -359,7 +358,7 @@ func (h *PeerMigration) AssertGuest(to *framework.Framework, address *v1alpha2.V
 
 	moved := &v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: h.VM.Name, Namespace: to.Namespace().Name}}
 
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		g.Expect(to.GenericClient().Get(h.Context, client.ObjectKeyFromObject(moved), moved)).To(Succeed())
 		g.Expect(moved.Status.Phase).To(Equal(v1alpha2.MachineRunning))
 		g.Expect(moved.Status.IPAddress).To(Equal(address.Status.Address))
@@ -381,7 +380,7 @@ func (h *PeerMigration) AssertGuest(to *framework.Framework, address *v1alpha2.V
 
 func (h *PeerMigration) AssertMigrationCleanup(from, to *framework.Framework) {
 	GinkgoHelper()
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		for _, obj := range []client.Object{
 			&v1alpha2.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: h.VM.Name, Namespace: from.Namespace().Name}},
 			&v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Name: h.Disk.Name, Namespace: from.Namespace().Name}},
@@ -418,7 +417,17 @@ func expectMissing(g Gomega, obj client.Object, err error) {
 
 func (h *PeerMigration) MigrateAndVerify(address *v1alpha2.VirtualMachineIPAddress) {
 	GinkgoHelper()
+
+	if h.Context.Err() != nil {
+		return
+	}
+
 	h.RenewAddress(h.Source)
+
+	if h.Context.Err() != nil {
+		return
+	}
+
 	op := h.Operation(h.Source, address)
 	h.Create(h.Source, op, false)
 	h.WaitPhase(op, v1alpha2.VMOPPhaseCompleted, framework.MaxTimeout)
@@ -430,7 +439,7 @@ func (h *PeerMigration) MigrateAndVerify(address *v1alpha2.VirtualMachineIPAddre
 
 func (h *PeerMigration) AssertTerminal(op *v1alpha2.VirtualMachineOperation, phase v1alpha2.VMOPPhase) {
 	GinkgoHelper()
-	Consistently(func(g Gomega) {
+	Consistently(h.Context, func(g Gomega) {
 		current := &v1alpha2.VirtualMachineOperation{}
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), current)).To(Succeed())
 		g.Expect(current.Status.Phase).To(Equal(phase))

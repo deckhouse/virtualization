@@ -17,6 +17,9 @@ limitations under the License.
 package peering
 
 import (
+	"context"
+	"errors"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -30,6 +33,53 @@ func phaseEvent(event watch.EventType, uid types.UID, phase string) watch.Event 
 
 	return watch.Event{Type: event, Object: obj}
 }
+
+var _ = Describe("Phase watch cleanup", func() {
+	It("stops every watch and keeps the error from a failed watch", func() {
+		var histories phaseHistories
+
+		failedWatch := watch.NewRaceFreeFake()
+		workingWatch := watch.NewRaceFreeFake()
+		watchErr := errors.New("the watch failed")
+
+		failed := &phaseHistory{id: "failed", stream: failedWatch, done: make(chan struct{}), err: watchErr}
+		go failed.record()
+
+		working := &phaseHistory{id: "working", stream: workingWatch, done: make(chan struct{})}
+		working.observe(phaseEvent(watch.Added, "guest", "Running"))
+
+		go working.record()
+
+		Expect(histories.add(failed)).To(Succeed(), "register the failed watch")
+		Expect(histories.add(working)).To(Succeed(), "register the working watch")
+		Expect(histories.stop()).To(MatchError(watchErr), "preserve the watch error")
+		Expect(failedWatch.IsStopped()).To(BeTrue(), "stop the failed watch")
+		Expect(workingWatch.IsStopped()).To(BeTrue(), "stop the working watch")
+		Expect(failed.done).To(BeClosed(), "wait for the failed recorder")
+		Expect(working.done).To(BeClosed(), "wait for the working recorder")
+
+		entries := CurrentSpecReport().ReportEntries
+		Expect(entries).To(ContainElement(HaveField("Name", "Phase history (UID, phase): failed")), "report the failed watch")
+		Expect(entries).To(ContainElement(And(
+			HaveField("Name", "Phase history (UID, phase): working"),
+			HaveField("StringRepresentation()", ContainSubstring("Running")),
+		)), "report the last phase of the working watch")
+	})
+
+	It("stops a watch that opens after cleanup starts", func() {
+		var histories phaseHistories
+		Expect(histories.stop()).To(Succeed(), "start cleanup without active watches")
+
+		lateWatch := watch.NewRaceFreeFake()
+
+		late := &phaseHistory{id: "late", stream: lateWatch, done: make(chan struct{})}
+		go late.record()
+
+		Expect(histories.add(late)).To(MatchError(context.Canceled), "reject the late watch")
+		Expect(lateWatch.IsStopped()).To(BeTrue(), "stop the late watch")
+		Expect(late.done).To(BeClosed(), "wait for the late recorder")
+	})
+})
 
 var _ = Describe("Migration phase history", func() {
 	It("records short phases, drops repeated phases and separates objects with one name", func() {

@@ -77,7 +77,50 @@ type phaseHistory struct {
 	err      error
 }
 
-func startPhaseHistory(ctx context.Context, f *framework.Framework, resource schema.GroupVersionResource, name string) *phaseHistory {
+// phaseHistories owns the watches even if Ginkgo starts cleanup while a spec is still running.
+type phaseHistories struct {
+	mu      sync.Mutex
+	active  []*phaseHistory
+	closing bool
+}
+
+func (hs *phaseHistories) add(history *phaseHistory) error {
+	hs.mu.Lock()
+	if !hs.closing {
+		hs.active = append(hs.active, history)
+		hs.mu.Unlock()
+
+		return nil
+	}
+	hs.mu.Unlock()
+
+	history.stop()
+
+	return context.Canceled
+}
+
+func (hs *phaseHistories) stop() error {
+	hs.mu.Lock()
+	hs.closing = true
+	active := hs.active
+	hs.active = nil
+	hs.mu.Unlock()
+
+	var errs []error
+
+	for _, history := range active {
+		history.stop()
+		AddReportEntry("Phase history (UID, phase): "+history.id, ReportEntryVisibilityFailureOrVerbose, fmt.Sprint(history.changes))
+
+		if history.err != nil {
+			errs = append(errs, fmt.Errorf("watch %s: %w", history.id, history.err))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func (hs *phaseHistories) start(ctx context.Context, f *framework.Framework, resource schema.GroupVersionResource, name string) *phaseHistory {
 	GinkgoHelper()
 
 	namespace := f.Namespace().Name
@@ -93,12 +136,13 @@ func startPhaseHistory(ctx context.Context, f *framework.Framework, resource sch
 		history.observe(watch.Event{Type: watch.Added, Object: &list.Items[0]})
 	}
 
-	history.stream, err = watchtools.NewRetryWatcherWithContext(ctx, list.GetResourceVersion(), phaseWatcher{resources: resourceClient, selector: selector})
+	// Keep recording until cleanup so the report includes the last phases after the body exits.
+	history.stream, err = watchtools.NewRetryWatcherWithContext(context.WithoutCancel(ctx), list.GetResourceVersion(), phaseWatcher{resources: resourceClient, selector: selector})
 	Expect(err).NotTo(HaveOccurred(), "watch %s", history.id)
 
 	go history.record()
 
-	DeferCleanup(history.stop)
+	Expect(hs.add(history)).To(Succeed(), "track the watch for %s", history.id)
 
 	return history
 }
@@ -174,9 +218,6 @@ func (h *phaseHistory) stop() {
 
 	h.stream.Stop()
 	<-h.done
-
-	AddReportEntry("Phase history (UID, phase): "+h.id, ReportEntryVisibilityFailureOrVerbose, fmt.Sprint(h.changes))
-	Expect(h.err).NotTo(HaveOccurred(), "watch %s", h.id)
 }
 
 // created returns the UID of the first object that appeared after the recording started.
@@ -238,9 +279,9 @@ func (h *PeerMigration) recordPhases(from *framework.Framework, op *v1alpha2.Vir
 	vm := v1alpha2.GroupVersionResource(v1alpha2.VirtualMachineResource)
 	vmop := v1alpha2.GroupVersionResource(v1alpha2.VirtualmachineOperationResource)
 	h.histories[client.ObjectKeyFromObject(op)] = &migrationHistory{
-		operation: startPhaseHistory(h.Context, from, vmop, op.Name),
-		source:    startPhaseHistory(h.Context, from, vm, h.VM.Name),
-		target:    startPhaseHistory(h.Context, to, vm, h.VM.Name),
+		operation: h.phaseHistories.start(h.Context, from, vmop, op.Name),
+		source:    h.phaseHistories.start(h.Context, from, vm, h.VM.Name),
+		target:    h.phaseHistories.start(h.Context, to, vm, h.VM.Name),
 	}
 }
 
@@ -250,7 +291,7 @@ func (h *PeerMigration) AssertPhases(op *v1alpha2.VirtualMachineOperation, outco
 	GinkgoHelper()
 	Expect(h.histories).To(HaveKey(client.ObjectKeyFromObject(op)), "the operation was created with Create")
 	// The watches can deliver the last changes after the test has read them from the API.
-	Eventually(h.checkPhases).WithArguments(op, string(outcome)).
+	Eventually(h.Context, h.checkPhases).WithArguments(op, string(outcome)).
 		WithTimeout(framework.ShortTimeout).WithPolling(framework.PollingInterval).
 		Should(Succeed(), "the phases of %s/%s follow the path to %s", op.Namespace, op.Name, outcome)
 }

@@ -42,7 +42,8 @@ var _ = Describe("PeeringMigrationRecovery", label.EE(), Serial, Label(label.SIG
 
 		h = peertest.NewPeerMigration()
 	})
-	DescribeTable("recovers from a synchronization controller restart while copying", func(action string) {
+	DescribeTable("recovers from a synchronization controller restart while copying", func(ctx SpecContext, action string) {
+		h.Context = ctx
 		h.Start()
 		saved := h.Runtime()
 
@@ -81,7 +82,7 @@ var _ = Describe("PeeringMigrationRecovery", label.EE(), Serial, Label(label.SIG
 			h.CancelAndVerify(op, address, saved)
 		}
 
-		Eventually(func(g Gomega) {
+		Eventually(ctx, func(g Gomega) {
 			replacement, err := h.Source.KubeClient().CoreV1().Pods(framework.ModuleNamespace).List(h.Context, metav1.ListOptions{LabelSelector: selector.String()})
 			g.Expect(err).NotTo(HaveOccurred())
 
@@ -104,7 +105,7 @@ var _ = Describe("PeeringMigrationRecovery", label.EE(), Serial, Label(label.SIG
 
 		switch action {
 		case "finish":
-			Eventually(func(g Gomega) {
+			Eventually(ctx, func(g Gomega) {
 				g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), op)).To(Succeed())
 				g.Expect(op.Status.Phase).To(BeElementOf(v1alpha2.VMOPPhaseCompleted, v1alpha2.VMOPPhaseFailed))
 			}).WithTimeout(framework.LongTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "the restarted synchronization cannot leave the operation stuck")
@@ -125,7 +126,7 @@ var _ = Describe("PeeringMigrationRecovery", label.EE(), Serial, Label(label.SIG
 			h.MigrateAndVerify(address)
 		case "delete":
 			Expect(h.Source.GenericClient().Delete(h.Context, h.VM)).To(Succeed(), "VM deletion is allowed after cancellation")
-			Eventually(func(g Gomega) {
+			Eventually(ctx, func(g Gomega) {
 				key := types.NamespacedName{Namespace: h.VM.Namespace, Name: h.VM.Name}
 				g.Expect(apierrors.IsNotFound(h.Source.GenericClient().Get(h.Context, key, &v1alpha2.VirtualMachine{}))).To(BeTrue())
 				g.Expect(apierrors.IsNotFound(h.Source.RewriteClient().Get(h.Context, key.Name, &rewrite.VirtualMachineInstance{}, rewrite.InNamespace(key.Namespace)))).To(BeTrue())

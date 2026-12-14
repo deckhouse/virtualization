@@ -17,6 +17,8 @@ limitations under the License.
 package peering
 
 import (
+	"context"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,9 +40,10 @@ func (h *PeerMigration) HoldReceiverCleanup() *intvirt.InternalVirtualizationVir
 	GinkgoHelper()
 
 	request := &intvirt.InternalVirtualizationVirtualMachineReceiver{ObjectMeta: metav1.ObjectMeta{Name: h.VM.Name, Namespace: h.Target.Namespace().Name}}
-	h.receiverHistory = startPhaseHistory(h.Context, h.Target, intvirt.SchemeGroupVersion.WithResource(intvirt.VirtualMachineReceiverResource), request.Name)
+	// Ginkgo supplies a fresh context to release the hold after the spec ends.
 	DeferCleanup(h.ReleaseReceiverCleanup, request)
-	Eventually(h.addReceiverHold).WithArguments(request).
+	h.receiverHistory = h.phaseHistories.start(h.Context, h.Target, intvirt.SchemeGroupVersion.WithResource(intvirt.VirtualMachineReceiverResource), request.Name)
+	Eventually(h.Context, h.addReceiverHold).WithArguments(request).
 		WithTimeout(framework.ShortTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "hold the request to receive")
 
 	return request
@@ -58,17 +61,17 @@ func (h *PeerMigration) addReceiverHold(request *intvirt.InternalVirtualizationV
 	return writer.Update(h.Context, request)
 }
 
-func (h *PeerMigration) ReleaseReceiverCleanup(held *intvirt.InternalVirtualizationVirtualMachineReceiver) {
+func (h *PeerMigration) ReleaseReceiverCleanup(ctx context.Context, held *intvirt.InternalVirtualizationVirtualMachineReceiver) {
 	GinkgoHelper()
-	Eventually(h.removeReceiverHold).WithArguments(held).
+	Eventually(ctx, h.removeReceiverHold).WithArguments(held).
 		WithTimeout(framework.ShortTimeout).WithPolling(framework.PollingInterval).Should(Succeed(), "release the request to receive")
 }
 
-func (h *PeerMigration) removeReceiverHold(held *intvirt.InternalVirtualizationVirtualMachineReceiver) error {
+func (h *PeerMigration) removeReceiverHold(ctx context.Context, held *intvirt.InternalVirtualizationVirtualMachineReceiver) error {
 	writer := framework.GetClients().ControllerSAClient()
 
 	current := &intvirt.InternalVirtualizationVirtualMachineReceiver{}
-	if err := writer.Get(h.Context, client.ObjectKeyFromObject(held), current); err != nil {
+	if err := writer.Get(ctx, client.ObjectKeyFromObject(held), current); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 
@@ -76,14 +79,14 @@ func (h *PeerMigration) removeReceiverHold(held *intvirt.InternalVirtualizationV
 		return nil
 	}
 
-	return client.IgnoreNotFound(writer.Update(h.Context, current))
+	return client.IgnoreNotFound(writer.Update(ctx, current))
 }
 
 // AssertReceiverNotRecreated checks that the held request to receive was deleted and that no other request
 // had its name after HoldReceiverCleanup.
 func (h *PeerMigration) AssertReceiverNotRecreated(held *intvirt.InternalVirtualizationVirtualMachineReceiver) {
 	GinkgoHelper()
-	Eventually(h.receiverHistory.phases).WithArguments(held.UID).
+	Eventually(h.Context, h.receiverHistory.phases).WithArguments(held.UID).
 		WithTimeout(framework.ShortTimeout).WithPolling(framework.PollingInterval).
 		Should(ContainElement(deleted), "the held request to receive %s/%s is deleted", held.Namespace, held.Name)
 	Expect(h.receiverHistory.uids()).To(ConsistOf(held.UID), "the failed operation must not create the request to receive %s/%s again", held.Namespace, held.Name)
@@ -94,7 +97,7 @@ func (h *PeerMigration) AssertReceiverNotRecreated(held *intvirt.InternalVirtual
 func (h *PeerMigration) AssertFailedKeepsSourceLocked(op *v1alpha2.VirtualMachineOperation, held *intvirt.InternalVirtualizationVirtualMachineReceiver) {
 	GinkgoHelper()
 
-	Eventually(func(g Gomega) {
+	Eventually(h.Context, func(g Gomega) {
 		current := &intvirt.InternalVirtualizationVirtualMachineReceiver{}
 		g.Expect(h.Target.GenericClient().Get(h.Context, client.ObjectKeyFromObject(held), current)).To(Succeed())
 		g.Expect(current.UID).To(Equal(held.UID), "the failed operation must not create the request to receive again")
@@ -102,7 +105,7 @@ func (h *PeerMigration) AssertFailedKeepsSourceLocked(op *v1alpha2.VirtualMachin
 	}).WithTimeout(framework.MiddleTimeout).WithPolling(framework.PollingInterval).
 		Should(Succeed(), "the held request to receive %s/%s is in deletion", held.Namespace, held.Name)
 
-	Consistently(func(g Gomega) {
+	Consistently(h.Context, func(g Gomega) {
 		current := &v1alpha2.VirtualMachineOperation{}
 		g.Expect(h.Source.GenericClient().Get(h.Context, client.ObjectKeyFromObject(op), current)).To(Succeed())
 		g.Expect(current.Status.Phase).To(Equal(v1alpha2.VMOPPhaseFailed))
