@@ -1,6 +1,6 @@
 module github.com/deckhouse/virtualization/api/client/examples/list-resources
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/deckhouse/virtualization/api v1.6.1
