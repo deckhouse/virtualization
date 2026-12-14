@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -49,20 +50,19 @@ import (
 const (
 	ListenTimeout = 60 * time.Second
 
-	// MACOSTigerVNCPATTERN
-	// #### Tiger VNC ####
+	// TigerVNC for macOS
 	// https://github.com/TigerVNC/tigervnc/releases
-	// Compatible with multiple Tiger VNC versions
-	MACOSTigerVNCPATTERN = `/Applications/TigerVNC Viewer*.app/Contents/MacOS/TigerVNC Viewer`
+	macOSTigerVNC              = "TigerVNC.app/Contents/MacOS/vncviewer"
+	macOSTigerVNCLegacyPattern = `TigerVNC [Vv]iewer*.app/Contents/MacOS/TigerVNC [Vv]iewer`
 
-	// MACOSChickenVNC #### Chicken VNC ####
-	//# https://sourceforge.net/projects/chicken/
-	MACOSChickenVNC = "/Applications/Chicken.app/Contents/MacOS/Chicken"
+	// Chicken for macOS
+	// https://sourceforge.net/projects/chicken/
+	macOSChickenVNC = "Chicken.app/Contents/MacOS/Chicken"
 
-	// MACOSRealVNC
-	// #### Real VNC ####
+	// RealVNC Viewer for macOS
 	// https://www.realvnc.com/en/connect/download/viewer/macos/
-	MACOSRealVNC = "/Applications/VNC Viewer.app/Contents/MacOS/vncviewer"
+	macOSRealVNCLegacy = "VNC Viewer.app/Contents/MacOS/vncviewer"
+	macOSRealVNC       = "RealVNC Connect Viewer.app/Contents/MacOS/rvncconnect"
 
 	RemoteViewer = "remote-viewer"
 	TigerVNC     = "vncviewer"
@@ -343,37 +343,14 @@ func checkAndRunVNCViewer(ctx context.Context, doneChan chan struct{}, viewResEr
 		err    error
 		output []byte
 		args   []string
+		vncBin string
 	)
-
-	vncBin := ""
 
 	osType := runtime.GOOS
 	switch osType {
 	case "darwin":
-		if matches, err := filepath.Glob(MACOSTigerVNCPATTERN); err == nil && len(matches) > 0 {
-			// Always use the latest version
-			vncBin = matches[len(matches)-1]
-			args = tigerVncArgs(port)
-		} else if errors.Is(err, filepath.ErrBadPattern) {
-			viewResErr <- err
-			return
-		} else if _, err := os.Stat(MACOSChickenVNC); err == nil {
-			vncBin = MACOSChickenVNC
-			args = chickenVncArgs(port)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			viewResErr <- err
-			return
-		} else if _, err := os.Stat(MACOSRealVNC); err == nil {
-			vncBin = MACOSRealVNC
-			args = realVncArgs(port)
-		} else if !errors.Is(err, os.ErrNotExist) {
-			viewResErr <- err
-			return
-		} else if _, err := exec.LookPath(RemoteViewer); err == nil {
-			// fall back to user supplied script/binary in path
-			vncBin = RemoteViewer
-			args = remoteViewerArgs(port)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		vncBin, args, err = findMacOSVNCViewer("/Applications", port)
+		if err != nil {
 			viewResErr <- err
 			return
 		}
@@ -417,6 +394,72 @@ func checkAndRunVNCViewer(ctx context.Context, doneChan chan struct{}, viewResEr
 			klog.V(2).Infof("%v output: %v", vncBin, string(output))
 		}
 	}
+}
+
+func findMacOSVNCViewer(applicationsDir string, port int) (string, []string, error) {
+	tigerVNC := filepath.Join(applicationsDir, macOSTigerVNC)
+	if executable, err := isExecutableFile(tigerVNC); err != nil {
+		return "", nil, err
+	} else if executable {
+		return tigerVNC, tigerVncArgs(port), nil
+	}
+
+	matches, err := filepath.Glob(filepath.Join(applicationsDir, macOSTigerVNCLegacyPattern))
+	if err != nil {
+		return "", nil, err
+	}
+
+	for index := len(matches) - 1; index >= 0; index-- {
+		path := matches[index]
+		if executable, err := isExecutableFile(path); err != nil {
+			return "", nil, err
+		} else if executable {
+			return path, tigerVncArgs(port), nil
+		}
+	}
+
+	chickenVNC := filepath.Join(applicationsDir, macOSChickenVNC)
+	if executable, err := isExecutableFile(chickenVNC); err != nil {
+		return "", nil, err
+	} else if executable {
+		return chickenVNC, chickenVncArgs(port), nil
+	}
+
+	classicRealVNC := filepath.Join(applicationsDir, macOSRealVNCLegacy)
+	if executable, err := isExecutableFile(classicRealVNC); err != nil {
+		return "", nil, err
+	} else if executable {
+		return classicRealVNC, realVncArgs(port), nil
+	}
+
+	_, remoteViewerErr := exec.LookPath(RemoteViewer)
+	if remoteViewerErr == nil {
+		return RemoteViewer, remoteViewerArgs(port), nil
+	}
+
+	realVNC := filepath.Join(applicationsDir, macOSRealVNC)
+	if executable, err := isExecutableFile(realVNC); err != nil {
+		return "", nil, err
+	} else if executable {
+		return realVNC, realVncArgs(port), nil
+	}
+
+	return "", nil, remoteViewerErr
+}
+
+func isExecutableFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	mode := info.Mode()
+
+	return mode.IsRegular() && mode.Perm()&0o111 != 0, nil
 }
 
 func tigerVncArgs(port int) (args []string) {

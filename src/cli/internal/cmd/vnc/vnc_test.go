@@ -23,7 +23,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -78,6 +84,155 @@ func TestVNC(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "VNC Command Suite")
 }
+
+var _ = Describe("findMacOSVNCViewer", func() {
+	const (
+		port           = 5901
+		tigerVNC114    = "TigerVNC Viewer 1.14.1.app/Contents/MacOS/TigerVNC Viewer"
+		tigerVNC115    = "TigerVNC viewer 1.15.0.app/Contents/MacOS/TigerVNC viewer"
+		tigerVNC116    = "TigerVNC.app/Contents/MacOS/vncviewer"
+		chickenVNC     = "Chicken.app/Contents/MacOS/Chicken"
+		classicRealVNC = "VNC Viewer.app/Contents/MacOS/vncviewer"
+		realVNC8       = "RealVNC Connect Viewer.app/Contents/MacOS/rvncconnect"
+	)
+
+	var applicationsDir string
+
+	BeforeEach(func() {
+		if runtime.GOOS == "windows" {
+			Skip("macOS viewer lookup uses Unix execute permissions")
+		}
+
+		oldListenAddressFmt := listenAddressFmt
+		listenAddressFmt = "127.0.0.1:%d"
+
+		DeferCleanup(func() { listenAddressFmt = oldListenAddressFmt })
+
+		applicationsDir = GinkgoT().TempDir()
+		GinkgoT().Setenv("PATH", applicationsDir)
+	})
+
+	writeFile := func(relativePath string, mode os.FileMode) {
+		path := filepath.Join(applicationsDir, relativePath)
+		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
+		Expect(os.WriteFile(path, nil, mode)).To(Succeed())
+	}
+
+	type viewer struct {
+		name string
+		path string
+		args func(int) []string
+	}
+
+	// List the candidates from highest to lowest expected priority.
+	viewers := []viewer{
+		{"TigerVNC 1.16 or later", tigerVNC116, tigerVncArgs},
+		{"TigerVNC 1.15", tigerVNC115, tigerVncArgs},
+		{"TigerVNC 1.14.1", tigerVNC114, tigerVncArgs},
+		{"Chicken", chickenVNC, chickenVncArgs},
+		{"classic RealVNC Viewer", classicRealVNC, realVncArgs},
+		{"remote-viewer", RemoteViewer, remoteViewerArgs},
+		{"RealVNC Connect Viewer 8", realVNC8, realVncArgs},
+	}
+
+	// Each nonzero mask selects one set of installed executables.
+	var priorityEntries []TableEntry
+
+	for mask := 1; mask < 1<<len(viewers); mask++ {
+		var (
+			names, paths []string
+			expected     viewer
+		)
+
+		for index, candidate := range viewers {
+			if mask&(1<<index) == 0 {
+				continue
+			}
+
+			if len(paths) == 0 {
+				expected = candidate
+			}
+
+			names = append(names, candidate.name)
+			paths = append(paths, candidate.path)
+		}
+
+		priorityEntries = append(priorityEntries, Entry(strings.Join(names, " + "), paths, expected.path, expected.args))
+	}
+
+	DescribeTable("selects an installed viewer",
+		func(installedPaths []string, expectedPath string, expectedArgs func(int) []string) {
+			for _, relativePath := range installedPaths {
+				writeFile(relativePath, 0o755)
+			}
+
+			if expectedPath != RemoteViewer {
+				expectedPath = filepath.Join(applicationsDir, expectedPath)
+			}
+
+			path, args, err := findMacOSVNCViewer(applicationsDir, port)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(path).To(Equal(expectedPath))
+			Expect(args).To(Equal(expectedArgs(port)))
+		},
+		priorityEntries,
+		Entry("finds the older TigerVNC when the new bundle has no binary", []string{"TigerVNC.app/Contents/Info.plist", tigerVNC114}, tigerVNC114, tigerVncArgs),
+		Entry("finds the older TigerVNC when the new binary is a directory", []string{tigerVNC116 + "/placeholder", tigerVNC114}, tigerVNC114, tigerVncArgs),
+		Entry("finds the older TigerVNC when the new bundle path is a file", []string{"TigerVNC.app", tigerVNC114}, tigerVNC114, tigerVncArgs),
+	)
+
+	It("uses the older TigerVNC when TigerVNC 1.15 is not executable", func() {
+		writeFile(tigerVNC115, 0o644)
+		writeFile(tigerVNC114, 0o755)
+
+		path, args, err := findMacOSVNCViewer(applicationsDir, port)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(path).To(Equal(filepath.Join(applicationsDir, tigerVNC114)))
+		Expect(args).To(Equal(tigerVncArgs(port)))
+	})
+
+	DescribeTable("uses RealVNC Connect Viewer when an earlier viewer is not executable",
+		func(earlierPath string) {
+			writeFile(earlierPath, 0o644)
+			writeFile(realVNC8, 0o755)
+
+			path, args, err := findMacOSVNCViewer(applicationsDir, port)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(path).To(Equal(filepath.Join(applicationsDir, realVNC8)))
+			Expect(args).To(Equal(realVncArgs(port)))
+		},
+		Entry("TigerVNC 1.16 or later", tigerVNC116),
+		Entry("TigerVNC 1.15", tigerVNC115),
+		Entry("TigerVNC 1.14.1", tigerVNC114),
+		Entry("Chicken", chickenVNC),
+		Entry("classic RealVNC", classicRealVNC),
+		Entry("remote-viewer", RemoteViewer),
+	)
+
+	DescribeTable("returns an error when no usable viewer is found",
+		func(nonExecutablePath string) {
+			if nonExecutablePath != "" {
+				writeFile(nonExecutablePath, 0o644)
+			}
+
+			path, _, err := findMacOSVNCViewer(applicationsDir, port)
+			Expect(path).To(BeEmpty())
+			Expect(err).To(MatchError(exec.ErrNotFound))
+		},
+		Entry("no viewer is installed", ""),
+		Entry("RealVNC Connect Viewer is not executable", realVNC8),
+	)
+
+	It("returns a filesystem error from the new TigerVNC path", func() {
+		path := filepath.Join(applicationsDir, tigerVNC116)
+		Expect(os.MkdirAll(filepath.Dir(path), 0o755)).To(Succeed())
+		Expect(os.Symlink(filepath.Base(path), path)).To(Succeed())
+		writeFile(tigerVNC114, 0o755)
+
+		_, _, err := findMacOSVNCViewer(applicationsDir, port)
+		Expect(err).To(MatchError(syscall.ELOOP))
+	})
+})
 
 var _ = Describe("VNC", func() {
 	var (
