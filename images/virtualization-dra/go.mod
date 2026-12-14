@@ -1,6 +1,6 @@
 module github.com/deckhouse/virtualization-dra
 
-go 1.26.11
+go 1.26.12
 
 tool github.com/onsi/ginkgo/v2/ginkgo
 
@@ -8,7 +8,7 @@ require (
 	github.com/containerd/nri v0.10.0
 	github.com/deckhouse/deckhouse/pkg/log v0.2.0
 	github.com/go-logr/logr v1.4.3
-	github.com/klauspost/compress v1.18.7
+	github.com/klauspost/compress v1.20.2
 	github.com/onsi/ginkgo/v2 v2.21.0
 	github.com/onsi/gomega v1.35.1
 	github.com/spf13/cobra v1.10.1
@@ -79,7 +79,7 @@ require (
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect
 	golang.org/x/mod v0.40.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/term v0.46.0 // indirect
 	golang.org/x/text v0.42.0 // indirect
