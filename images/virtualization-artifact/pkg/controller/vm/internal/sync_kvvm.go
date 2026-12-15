@@ -39,6 +39,7 @@ import (
 
 	"github.com/deckhouse/virtualization-controller/pkg/common"
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
+	kvvmutil "github.com/deckhouse/virtualization-controller/pkg/common/kvvm"
 	"github.com/deckhouse/virtualization-controller/pkg/common/network"
 	"github.com/deckhouse/virtualization-controller/pkg/common/object"
 	"github.com/deckhouse/virtualization-controller/pkg/common/patch"
@@ -201,6 +202,7 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 	// 1. Set RestartAwaitingChanges.
 	var (
 		lastAppliedSpec *v1alpha2.VirtualMachineSpec
+		kvvmi           *virtv1.VirtualMachineInstance
 		changes         vmchange.SpecChanges
 		allChanges      vmchange.SpecChanges
 		classChanged    bool
@@ -216,9 +218,9 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 		lastAppliedSpec = h.loadLastAppliedSpec(current, kvvm)
 		lastClassAppliedSpec := h.loadClassLastAppliedSpec(class, kvvm)
 
-		kvvmi, kvvmiErr := s.KVVMI(ctx)
-		if kvvmiErr != nil {
-			return reconcile.Result{}, kvvmiErr
+		kvvmi, err = s.KVVMI(ctx)
+		if err != nil {
+			return reconcile.Result{}, err
 		}
 
 		resolved, cpuHeld = holdPendingCPU(resolved, lastAppliedSpec, kvvmi)
@@ -280,8 +282,16 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 		}
 	}
 
+	// Main handover can proceed while dependencies of the next configuration are unavailable.
+	waitingForDependencies := h.isWaiting(changed)
+	if lastAppliedSpec != nil && (waitingForDependencies || allChanges.IsDisruptive()) {
+		if err := h.syncRunningMainInterface(ctx, s, kvvmi, lastAppliedSpec.Networks); err != nil {
+			return reconcile.Result{}, fmt.Errorf("sync the Main network: %w", err)
+		}
+	}
+
 	// 2. Wait if dependent resources are not ready yet.
-	if h.isWaiting(changed) {
+	if waitingForDependencies {
 		cbConfApplied.
 			Status(metav1.ConditionFalse).
 			Reason(vmcondition.ReasonConfigurationNotApplied).
@@ -311,7 +321,7 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 		changed.Status.RestartAwaitingChanges = nil
 	}
 
-	kvvmi, err := s.KVVMI(ctx)
+	kvvmi, err = s.KVVMI(ctx)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
@@ -1487,6 +1497,111 @@ func hasActiveAdditionalInterfaces(kvvm *virtv1.VirtualMachine) bool {
 	}
 
 	return false
+}
+
+func (h *SyncKvvmHandler) syncRunningMainInterface(ctx context.Context, s state.VirtualMachineState, kvvmi *virtv1.VirtualMachineInstance, appliedNetworks []v1alpha2.NetworksSpec) error {
+	vm := s.VirtualMachine().Current()
+
+	address := vm.Status.IPAddress
+	if address == "" || kvvmi == nil || kvvmi.DeletionTimestamp != nil {
+		return nil
+	}
+
+	appliedMain := network.MainNetworkSpec(appliedNetworks)
+	if appliedMain == nil {
+		return nil
+	}
+
+	pods, err := s.Pods(ctx)
+	if err != nil {
+		return err
+	}
+
+	currentPod := kvvmutil.GetVMPod(kvvmi, pods)
+	if !isActiveLauncherPod(kvvmi, currentPod) || currentPod.Status.Phase != corev1.PodRunning || currentPod.Status.PodIP != address {
+		return nil
+	}
+
+	var objectsToPatch []client.Object
+
+	// Migration pods inherit the instance annotation, so patch it before publishing Main on the pods.
+	if !network.HasMainInterfaceSpec(kvvmi.Annotations) {
+		objectsToPatch = append(objectsToPatch, kvvmi)
+	}
+
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if isActiveLauncherPod(kvvmi, pod) && pod.Status.Phase == corev1.PodRunning &&
+			pod.Status.PodIP == address && !network.HasMainInterfaceSpec(pod.Annotations) {
+			objectsToPatch = append(objectsToPatch, pod)
+		}
+	}
+
+	if len(objectsToPatch) == 0 {
+		return nil
+	}
+
+	main, err := h.mainInterfaceSpecForRunningPod(ctx, s, *appliedMain, currentPod.Status.PodIP)
+	if err != nil || main == nil {
+		return err
+	}
+
+	for _, obj := range objectsToPatch {
+		if err := h.addMainInterfaceSpecAnnotation(ctx, obj, *main); err != nil {
+			return fmt.Errorf("sync the Main network for %q: %w", obj.GetName(), err)
+		}
+	}
+
+	return nil
+}
+
+func (h *SyncKvvmHandler) mainInterfaceSpecForRunningPod(ctx context.Context, s state.VirtualMachineState, appliedMain v1alpha2.NetworksSpec, address string) (*network.InterfaceSpec, error) {
+	available, err := network.MainIPAMAvailable(ctx, s.Client())
+	if err != nil || !available {
+		return nil, err
+	}
+
+	vm := s.VirtualMachine().Current()
+
+	mirror, err := network.GetAllocatedMainIPAddress(ctx, s.Client(), address)
+	if err != nil || mirror == nil || mirror.Namespace != vm.Namespace || !network.IsMirror(mirror) {
+		return nil, err
+	}
+
+	main := network.CreateNetworkSpec(vm, []v1alpha2.NetworksSpec{appliedMain}, nil, true)[0]
+	main.IPAddress = address
+	main.IPAddressNames = []string{mirror.Name}
+
+	return &main, nil
+}
+
+func (h *SyncKvvmHandler) addMainInterfaceSpecAnnotation(ctx context.Context, obj client.Object, main network.InterfaceSpec) error {
+	// Preserve the existing entries, including fields understood only by SDN.
+	var entries []json.RawMessage
+	if current := obj.GetAnnotations()[annotations.AnnNetworksSpec]; current != "" {
+		if err := json.Unmarshal([]byte(current), &entries); err != nil {
+			return err
+		}
+	}
+
+	main.InterfaceName = network.MainPodInterfaceName
+
+	mainAnnotation, err := json.Marshal(main)
+	if err != nil {
+		return err
+	}
+
+	entries = append([]json.RawMessage{mainAnnotation}, entries...)
+
+	annotation, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+
+	updated := obj.DeepCopyObject().(client.Object)
+	annotations.AddAnnotation(updated, annotations.AnnNetworksSpec, string(annotation))
+
+	return h.client.Patch(ctx, updated, client.MergeFromWithOptions(obj, client.MergeFromWithOptimisticLock{}))
 }
 
 func (h *SyncKvvmHandler) applyNetworkReadinessSync(ctx context.Context, s state.VirtualMachineState) error {
