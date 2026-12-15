@@ -195,7 +195,7 @@ func (h *SyncMetadataHandler) syncMigrationNodeAffinityTerms(ctx context.Context
 		return fmt.Errorf("collect PV node affinities: %w", err)
 	}
 
-	value, err := MigrationNodeAffinityTerms(s.VirtualMachine().Current(), class, stayingTerms)
+	value, err := MigrationNodeAffinityTerms(s.VirtualMachine().Current(), class, stayingTerms, kvbuilder.ArchCapabilitiesFeatureNames(kvvm))
 	if err != nil {
 		return err
 	}
@@ -203,18 +203,20 @@ func (h *SyncMetadataHandler) syncMigrationNodeAffinityTerms(ctx context.Context
 	return object.EnsureAnnotation(ctx, h.client, kvvm, annotations.AnnMigrationNodeAffinityTerms, value)
 }
 
-// MigrationNodeAffinityTerms renders the value of the AnnMigrationNodeAffinityTerms annotation: the
-// node affinity terms of the machine and of its class, narrowed by the node affinity of the volumes
-// that stay where they are while the machine migrates.
+// MigrationNodeAffinityTerms renders the value of the AnnMigrationNodeAffinityTerms annotation.
 func MigrationNodeAffinityTerms(
 	vm *v1alpha2.VirtualMachine,
 	class *v1alpha2.VirtualMachineClass,
 	stayingTerms []corev1.NodeSelectorTerm,
+	archFeatures []string,
 ) (string, error) {
 	terms := nodeaffinity.NarrowTerms(
-		nodeaffinity.PlacementTerms(
-			v1alpha2.NewAffinityFromVMAffinity(vm.Spec.Affinity),
-			class.Spec.NodeSelector.MatchExpressions,
+		nodeaffinity.NarrowTerms(
+			nodeaffinity.PlacementTerms(
+				v1alpha2.NewAffinityFromVMAffinity(vm.Spec.Affinity),
+				class.Spec.NodeSelector.MatchExpressions,
+			),
+			nodeaffinity.ArchCapabilitiesTerms(archFeatures),
 		),
 		stayingTerms,
 	)

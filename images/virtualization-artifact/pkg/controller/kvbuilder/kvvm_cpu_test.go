@@ -168,6 +168,8 @@ var _ = Describe("cpuFeaturePolicy", func() {
 		Entry("vmx, nested enabled", "vmx", true, cpuFeaturePolicyRequire),
 		Entry("vmx, nested disabled", "vmx", false, cpuFeaturePolicyDisable),
 		Entry("invtsc is never required", "invtsc", true, cpuFeaturePolicyOptional),
+		Entry("arch-capabilities is optional", "arch-capabilities", false, cpuFeaturePolicyOptional),
+		Entry("gds-no is optional with nested enabled", "gds-no", true, cpuFeaturePolicyOptional),
 		Entry("any other feature is required", "mmx", true, cpuFeaturePolicyRequire),
 		Entry("any other feature is required with nested disabled", "mmx", false, cpuFeaturePolicyRequire),
 	)
@@ -261,4 +263,19 @@ var _ = Describe("CPU features of a running virtual machine", func() {
 		Entry("when another feature differs as well",
 			instance(virtv1.Running, required("arch-capabilities"), required("avx"), svm)),
 	)
+})
+
+var _ = Describe("ArchCapabilitiesFeatureNames", func() {
+	It("returns the required and optional arch features only", func() {
+		kvvm := &virtv1.VirtualMachine{}
+		kvvm.Spec.Template = &virtv1.VirtualMachineInstanceTemplateSpec{}
+		kvvm.Spec.Template.Spec.Domain.CPU = &virtv1.CPU{Features: []virtv1.CPUFeature{
+			{Name: "arch-capabilities", Policy: cpuFeaturePolicyOptional},
+			{Name: "mds-no", Policy: cpuFeaturePolicyRequire},
+			{Name: "gds-no", Policy: cpuFeaturePolicyDisable},
+			{Name: "avx2", Policy: cpuFeaturePolicyRequire},
+		}}
+
+		Expect(ArchCapabilitiesFeatureNames(kvvm)).To(Equal([]string{"arch-capabilities", "mds-no"}))
+	})
 })

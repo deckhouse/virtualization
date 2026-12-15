@@ -252,6 +252,10 @@ func cpuFeaturePolicy(name string, nestedVirtualizationEnabled bool) string {
 	// requiring it would make the virtual machine unschedulable on the nodes with a different one.
 	case name == invariantTSCCPUFeature:
 		return cpuFeaturePolicyOptional
+	// Set optional policy for arch-capabilities features.
+	// Policy 'required' blocks VM start on AMD nodes.
+	case slices.Contains(v1alpha2.ArchCapabilitiesCPUFeatures, name):
+		return cpuFeaturePolicyOptional
 	case !nestedVirtualizationEnabled && slices.Contains(v1alpha2.NestedVirtualizationCPUFeatures, name):
 		return cpuFeaturePolicyDisable
 	default:
@@ -285,6 +289,29 @@ func IsRestartRequested(kvvm *virtv1.VirtualMachine) bool {
 		slices.ContainsFunc(kvvm.Status.StateChangeRequests, func(r virtv1.VirtualMachineStateChangeRequest) bool {
 			return r.Action == virtv1.StartRequest
 		})
+}
+
+func (b *KVVM) archCapabilitiesFeatureNames() []string {
+	return ArchCapabilitiesFeatureNames(b.Resource)
+}
+
+// ArchCapabilitiesFeatureNames returns the names of the arch-capabilities features
+// from the CPU template.
+func ArchCapabilitiesFeatureNames(kvvm *virtv1.VirtualMachine) []string {
+	cpu := kvvm.Spec.Template.Spec.Domain.CPU
+	if cpu == nil {
+		return nil
+	}
+
+	var names []string
+
+	for _, f := range cpu.Features {
+		if slices.Contains(v1alpha2.ArchCapabilitiesCPUFeatures, f.Name) && (f.Policy == cpuFeaturePolicyRequire || f.Policy == cpuFeaturePolicyOptional) {
+			names = append(names, f.Name)
+		}
+	}
+
+	return names
 }
 
 func HasArchCapabilitiesCPUFeatures(kvvm *virtv1.VirtualMachine) bool {
@@ -366,20 +393,17 @@ func (b *KVVM) SetPriorityClassName(priorityClassName string) {
 	b.Resource.Spec.Template.Spec.PriorityClassName = priorityClassName
 }
 
-func (b *KVVM) SetAffinity(vmAffinity *corev1.Affinity, classMatchExpressions []corev1.NodeSelectorRequirement) {
-	// The affinity is built from the one of the VirtualMachine, and what lands in the internal
-	// virtual machine is narrowed further by the node affinity of the persistent volumes. Without a
-	// copy those terms reach back into the VirtualMachine the caller holds, and since the internal
-	// virtual machine is rendered more than once per reconcile, the same node pin is appended to its
-	// placement rules again and again.
+// SetAffinity combines the node affinity of the internal virtual machine:
+// - the affinity from the VirtualMachineClass;
+// - the affinity from the VirtualMachine;
+// - conditional affinity to handle arch capabilities features.
+func (b *KVVM) SetAffinity(vmAffinity *corev1.Affinity, classMatchExpressions []corev1.NodeSelectorRequirement, archFeatures []string) {
 	vmAffinity = vmAffinity.DeepCopy()
 
-	if len(classMatchExpressions) == 0 {
+	if len(classMatchExpressions) == 0 && len(archFeatures) == 0 {
 		b.Resource.Spec.Template.Spec.Affinity = vmAffinity
 		return
 	}
-
-	terms := nodeaffinity.PlacementTerms(vmAffinity, classMatchExpressions)
 
 	if vmAffinity == nil {
 		vmAffinity = &corev1.Affinity{}
@@ -390,7 +414,10 @@ func (b *KVVM) SetAffinity(vmAffinity *corev1.Affinity, classMatchExpressions []
 	}
 
 	vmAffinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
-		NodeSelectorTerms: terms,
+		NodeSelectorTerms: nodeaffinity.NarrowTerms(
+			nodeaffinity.PlacementTerms(vmAffinity, classMatchExpressions),
+			nodeaffinity.ArchCapabilitiesTerms(archFeatures),
+		),
 	}
 
 	b.Resource.Spec.Template.Spec.Affinity = vmAffinity
