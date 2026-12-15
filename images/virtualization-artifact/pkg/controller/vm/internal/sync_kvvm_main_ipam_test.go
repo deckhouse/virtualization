@@ -17,22 +17,32 @@ limitations under the License.
 package internal
 
 import (
+	"context"
+	"time"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	commonnetwork "github.com/deckhouse/virtualization-controller/pkg/common/network"
 	"github.com/deckhouse/virtualization-controller/pkg/common/network/sdnapi"
 	"github.com/deckhouse/virtualization-controller/pkg/common/testutil"
+	commonvm "github.com/deckhouse/virtualization-controller/pkg/common/vm"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/netmanager"
+	vmservice "github.com/deckhouse/virtualization-controller/pkg/controller/vm/internal/service"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/vm/internal/state"
 	"github.com/deckhouse/virtualization-controller/pkg/eventrecord"
+	"github.com/deckhouse/virtualization-controller/pkg/featuregates"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
+	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmcondition"
 )
 
 var _ = Describe("Main interface spec of a machine moving to the sdn module", func() {
@@ -137,6 +147,125 @@ var _ = Describe("Main interface spec of a machine moving to the sdn module", fu
 	}
 
 	Context("SyncKvvmHandler", func() {
+		type missingMainIPAMResources struct {
+			primaryNetwork bool
+			mirror         bool
+		}
+
+		DescribeTable("synchronizes the running Main interface while configuration changes wait",
+			func(podIP string, pendingNetworks []v1alpha2.NetworksSpec, diskPending, expectMain bool, missing missingMainIPAMResources) {
+				const existingSpec = `[{"id":2,"type":"ClusterNetwork","name":"extra","ifName":"eth1","futureField":true}]`
+
+				vm.Spec.RunPolicy = v1alpha2.ManualPolicy
+				vm.Spec.Memory.Size = resource.MustParse("4Gi")
+				Expect(commonvm.SetLastAppliedSpec(kvvm, vm)).To(Succeed())
+
+				if diskPending {
+					vm.Status.Conditions = []metav1.Condition{{
+						Type:   vmcondition.TypeBlockDevicesReady.String(),
+						Status: metav1.ConditionFalse,
+						Reason: vmcondition.ReasonBlockDevicesNotReady.String(),
+					}}
+				} else {
+					vm.Spec.Memory.Size = resource.MustParse("3Gi")
+				}
+
+				vm.Spec.Networks = pendingNetworks
+				vm.Status.IPAddress = address
+				kvvm.Status.PrintableStatus = virtv1.VirtualMachineStatusRunning
+				kvvmi := newKVVMI()
+				kvvmi.Annotations[annotations.AnnNetworksSpec] = existingSpec
+				kvvmi.Status.Phase = virtv1.Running
+				kvvmi.Status.NodeName = "node"
+				kvvmi.Status.ActivePods = map[types.UID]string{"pod-uid": "node"}
+				pod := &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "launcher", Namespace: namespace, UID: "pod-uid",
+						Labels: map[string]string{virtv1.VirtualMachineNameLabel: name},
+						Annotations: map[string]string{
+							annotations.AnnNetworksSpec: existingSpec,
+						},
+					},
+					Spec:   corev1.PodSpec{NodeName: "node"},
+					Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: podIP},
+				}
+				pinned := newSDNIPAddress("new-main-ip", namespace, "", v1alpha2.NetworksTypeClusterNetwork, commonnetwork.MainClusterNetworkName, "10.66.10.99", true)
+
+				objects := []client.Object{kvvm, kvvmi, pod, newManagedVMIP(), pinned}
+				if !missing.primaryNetwork {
+					objects = append(objects, newMainPrimaryCNINetwork())
+				}
+
+				if !missing.mirror {
+					objects = append(objects, newMirror("vm-uid", address, true))
+				}
+
+				fakeClient, _, vmState = setupEnvironment(vm, objects...)
+				before := getKVVM().ResourceVersion
+
+				var patched []string
+
+				trackingClient := interceptor.NewClient(fakeClient, interceptor.Funcs{
+					Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						patched = append(patched, obj.GetName())
+						return cl.Patch(ctx, obj, patch, opts...)
+					},
+				})
+				syncVolumes := vmservice.NewMigrationVolumesService(trackingClient,
+					func(context.Context, state.VirtualMachineState) (*virtv1.VirtualMachine, error) {
+						return kvvm.DeepCopy(), nil
+					}, 10*time.Second)
+				h := NewSyncKvvmHandler(nil, trackingClient, recorder, featuregates.Default(), syncVolumes)
+				result, err := h.Handle(ctx, vmState)
+
+				Expect(err).NotTo(HaveOccurred())
+
+				if diskPending {
+					Expect(result.RequeueAfter).To(Equal(time.Minute))
+				} else {
+					Expect(vmState.VirtualMachine().Changed().Status.RestartAwaitingChanges).NotTo(BeEmpty())
+				}
+
+				Expect(getKVVM().ResourceVersion).To(Equal(before))
+				Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
+				Expect(commonnetwork.HasMainInterfaceSpec(pod.Annotations)).To(Equal(expectMain))
+				Expect(pod.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(`"futureField":true`))
+
+				instance := getKVVMI()
+				Expect(commonnetwork.HasMainInterfaceSpec(instance.Annotations)).To(Equal(expectMain))
+				Expect(instance.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(`"futureField":true`))
+
+				if expectMain {
+					Expect(pod.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(mirrorName))
+					Expect(pod.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(`"ifName":"eth0"`))
+					Expect(instance.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(mirrorName))
+					Expect(instance.Annotations[annotations.AnnNetworksSpec]).To(ContainSubstring(`"ifName":"eth0"`))
+				}
+
+				patchedVersion := pod.ResourceVersion
+				_, err = h.Handle(ctx, vmState)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(fakeClient.Get(ctx, client.ObjectKeyFromObject(pod), pod)).To(Succeed())
+				Expect(pod.ResourceVersion).To(Equal(patchedVersion))
+				Expect(getKVVMI().ResourceVersion).To(Equal(instance.ResourceVersion))
+
+				if expectMain {
+					Expect(patched).To(Equal([]string{kvvmi.Name, pod.Name}))
+				} else {
+					Expect(patched).To(BeEmpty())
+				}
+			},
+			Entry("adds Main to the instance and its pod with the current address", address, nil, false, true, missingMainIPAMResources{}),
+			Entry("leaves a pod with a different address alone", "10.66.10.99", nil, false, false, missingMainIPAMResources{}),
+			Entry("adds Main while an additional network waits for restart", address,
+				[]v1alpha2.NetworksSpec{{Type: v1alpha2.NetworksTypeMain}, {Type: v1alpha2.NetworksTypeUnderlayNetwork, Name: "underlay"}}, false, true, missingMainIPAMResources{}),
+			Entry("uses the current address while a different IPAddress waits for restart", address,
+				[]v1alpha2.NetworksSpec{{Type: v1alpha2.NetworksTypeMain, IPAddressName: "new-main-ip"}}, false, true, missingMainIPAMResources{}),
+			Entry("adds Main while a disk is not ready", address, nil, true, true, missingMainIPAMResources{}),
+			Entry("skips Main when SDN does not serve the Main network", address, nil, false, false, missingMainIPAMResources{primaryNetwork: true}),
+			Entry("skips Main when the current address has no mirror", address, nil, false, false, missingMainIPAMResources{mirror: true}),
+		)
+
 		It("writes the Main interface spec into the template next to the legacy annotation", func() {
 			fakeClient, _, vmState = setupEnvironment(vm, kvvm, newMainPrimaryCNINetwork(), newManagedVMIP(), newMirror("vm-uid", address, true))
 
