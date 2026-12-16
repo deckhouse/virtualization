@@ -181,7 +181,7 @@ var _ = Describe("Main interface spec of a machine moving to the sdn module", fu
 				pod := &corev1.Pod{
 					ObjectMeta: metav1.ObjectMeta{
 						Name: "launcher", Namespace: namespace, UID: "pod-uid",
-						Labels: map[string]string{virtv1.VirtualMachineNameLabel: name},
+						Labels: map[string]string{virtv1.DeprecatedVirtualMachineNameLabel: name},
 						Annotations: map[string]string{
 							annotations.AnnNetworksSpec: existingSpec,
 						},
