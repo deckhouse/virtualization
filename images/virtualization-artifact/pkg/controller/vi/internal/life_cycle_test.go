@@ -34,6 +34,36 @@ import (
 )
 
 var _ = Describe("LifeCycleHandler Run", func() {
+	DescribeTable("gates starting an import without blocking disk-to-registry finalization",
+		func(ctx SpecContext, storage v1alpha2.StorageType, kind v1alpha2.VirtualImageObjectRefKind, phase v1alpha2.ImagePhase, dispatched bool) {
+			vi := &v1alpha2.VirtualImage{
+				Spec: v1alpha2.VirtualImageSpec{Storage: storage, DataSource: v1alpha2.VirtualImageDataSource{
+					Type:      v1alpha2.DataSourceTypeObjectRef,
+					ObjectRef: &v1alpha2.VirtualImageObjectRef{Kind: kind, Name: "source"},
+				}},
+				Status: v1alpha2.VirtualImageStatus{Phase: phase},
+			}
+			sourceHandler := &source.HandlerMock{
+				StoreToDVCRFunc: func(context.Context, *v1alpha2.VirtualImage) (reconcile.Result, error) {
+					return reconcile.Result{}, nil
+				},
+			}
+			sources := &SourcesMock{
+				ChangedFunc: func(context.Context, *v1alpha2.VirtualImage) bool { return false },
+				ForFunc:     func(v1alpha2.DataSourceType) (source.Handler, bool) { return sourceHandler, true },
+			}
+			handler := NewLifeCycleHandler(nil, sources, nil)
+			_, err := handler.Handle(ctx, vi)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(sourceHandler.StoreToDVCRCalls()) != 0).To(Equal(dispatched))
+		},
+		Entry("reconciles an existing disk-to-registry import", v1alpha2.StorageContainerRegistry, v1alpha2.VirtualImageObjectRefKindVirtualDisk, v1alpha2.ImageProvisioning, true),
+		Entry("still gates disk-to-PVC imports", v1alpha2.StoragePersistentVolumeClaim, v1alpha2.VirtualImageObjectRefKindVirtualDisk, v1alpha2.ImageProvisioning, false),
+		Entry("still gates image-to-registry imports", v1alpha2.StorageContainerRegistry, v1alpha2.VirtualImageObjectRefKindVirtualImage, v1alpha2.ImageProvisioning, false),
+		Entry("cleans up a lost disk-to-registry image", v1alpha2.StorageContainerRegistry, v1alpha2.VirtualImageObjectRefKindVirtualDisk, v1alpha2.ImageLost, true),
+		Entry("does not process a lost image from another source", v1alpha2.StorageContainerRegistry, v1alpha2.VirtualImageObjectRefKindVirtualImage, v1alpha2.ImageLost, false),
+	)
+
 	DescribeTable(
 		"Check on LifeCycle.Cleanup after spec changes",
 		func(args cleanupAfterSpecChangeTestArgs) {

@@ -20,10 +20,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
+	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -31,9 +36,11 @@ import (
 	vdsnapshotbuilder "github.com/deckhouse/virtualization-controller/pkg/builder/vdsnapshot"
 	vibuilder "github.com/deckhouse/virtualization-controller/pkg/builder/vi"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
+	"github.com/deckhouse/virtualization/api/core/v1alpha2/vicondition"
 	"github.com/deckhouse/virtualization/test/e2e/internal/framework"
 	"github.com/deckhouse/virtualization/test/e2e/internal/label"
 	"github.com/deckhouse/virtualization/test/e2e/internal/object"
+	podobs "github.com/deckhouse/virtualization/test/e2e/internal/observer/pod"
 	vdobs "github.com/deckhouse/virtualization/test/e2e/internal/observer/vd"
 	vdsnapshotobs "github.com/deckhouse/virtualization/test/e2e/internal/observer/vdsnapshot"
 	viobs "github.com/deckhouse/virtualization/test/e2e/internal/observer/vi"
@@ -320,6 +327,139 @@ var _ = Describe("VirtualImageCreation", Label(
 	})
 })
 
+var _ = Describe("VirtualImageSourceDeletion", Label(label.SIGStorage, precheck.PrecheckDefaultStorageClass), func() {
+	var (
+		f     *framework.Framework
+		scPtr *string
+	)
+
+	BeforeEach(func(ctx context.Context) {
+		f = framework.NewFramework("")
+		f.Before()
+		DeferCleanup(f.After)
+		setupProject(ctx, f, "vi-creation")
+
+		scPtr = defaultStorageClass()
+	})
+
+	It("finishes an active registry import after deletion of the source disk", func(ctx context.Context) {
+		// Use a substantially larger disk than the image creation tests (64Mi) so
+		// the importer keeps reading the source while the API processes the source
+		// disk deletion. The size has to outlast the deletion round-trip; the guard
+		// below fails loudly if the import still finishes first.
+		vd := createSourceVirtualDiskAndWait(ctx, f, "vd-source-during-import", scPtr,
+			vdbuilder.WithSize(ptr.To(resource.MustParse("20Gi"))),
+		)
+		Expect(f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vd), vd)).To(Succeed())
+		sourcePVC := vd.Status.Target.PersistentVolumeClaim
+		Expect(sourcePVC).NotTo(BeEmpty(), "source VirtualDisk %s must have a bound PVC", vd.Name)
+
+		vi := newVirtualImageOnDVCR("vi-delete-source-during-import",
+			vibuilder.WithNamespace(f.Namespace().Name),
+			vibuilder.WithDataSourceObjectRef(v1alpha2.VirtualImageObjectRefKindVirtualDisk, vd.Name),
+		)
+		obs := viobs.StartObserver(ctx, f, vi)
+		obs.Never(viobs.BeFailed())
+		Expect(f.CreateWithDeferredDeletion(ctx, vi)).To(Succeed(), "create VirtualImage %s", vi.Name)
+
+		By("Deleting the source VirtualDisk while its importer reads the PVC")
+
+		importer := podobs.WaitForImageImporterRunning(ctx, f, vi, sourcePVC)
+		Expect(f.GenericClient().Delete(ctx, vd)).To(Succeed(), "request deletion of VirtualDisk %s", vd.Name)
+
+		// The import must still be in flight when the deletion takes effect. If the
+		// importer already finished, this test silently exercises the "source deleted
+		// after completion" path instead of the in-flight path it claims to cover.
+		// Fail loudly so a too-fast import is caught rather than weakening coverage.
+		By("Confirming the import was still in flight when the source was deleted")
+		Eventually(ctx, func(ctx context.Context) corev1.PodPhase {
+			var pod corev1.Pod
+			if err := f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(importer), &pod); err != nil {
+				return ""
+			}
+
+			return pod.Status.Phase
+		}, framework.LongTimeout, 250*time.Millisecond).Should(Equal(corev1.PodRunning),
+			"importer %s must still be running after the source deletion request; "+
+				"if it already finished, increase the source disk size", importer.Name)
+
+		By("Waiting for the image to be ready with its source unavailable")
+
+		beReady := viobs.BeReady()
+
+		Expect(obs.WaitFor(func(image *v1alpha2.VirtualImage) (bool, error) {
+			ready, err := beReady(image)
+			return ready && meta.IsStatusConditionFalse(image.Status.Conditions, vicondition.DatasourceReadyType.String()), err
+		}, framework.LongTimeout)).To(Succeed(), "VirtualImage %s must be ready with DatasourceReady=False", vi.Name)
+
+		By("Waiting for the source disk and PVC to disappear without deleting the image")
+		Eventually(ctx, func(ctx context.Context) error {
+			return f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vd), &v1alpha2.VirtualDisk{})
+		}).WithTimeout(framework.LongTimeout).Should(MatchError(k8serrors.IsNotFound, "the source VirtualDisk no longer exists"))
+		Eventually(ctx, func(ctx context.Context) error {
+			_, err := f.KubeClient().CoreV1().PersistentVolumeClaims(vd.Namespace).Get(ctx, sourcePVC, metav1.GetOptions{})
+			return err
+		}).WithTimeout(framework.LongTimeout).Should(MatchError(k8serrors.IsNotFound, "the source PVC no longer exists"))
+
+		By("Booting a VM from a new disk imported from the image")
+		runVirtualMachineFromImageDisk(ctx, f, vi)
+	})
+
+	It("waits for a missing source disk and imports it when it becomes ready", func(ctx context.Context) {
+		const sourceName = "vd-source-created-later"
+
+		vi := newVirtualImageOnDVCR("vi-before-source-exists",
+			vibuilder.WithNamespace(f.Namespace().Name),
+			vibuilder.WithDataSourceObjectRef(v1alpha2.VirtualImageObjectRefKindVirtualDisk, sourceName),
+		)
+		obs := viobs.StartObserver(ctx, f, vi)
+		obs.Never(viobs.BeFailed())
+		Expect(f.CreateWithDeferredDeletion(ctx, vi)).To(Succeed(), "create VirtualImage %s before its source", vi.Name)
+
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			g.Expect(f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vi), vi)).To(Succeed())
+			g.Expect(vi.Status.Phase).To(Equal(v1alpha2.ImagePending), "VirtualImage %s must wait for its source", vi.Name)
+			g.Expect(meta.IsStatusConditionFalse(vi.Status.Conditions, vicondition.DatasourceReadyType.String())).To(BeTrue(),
+				"VirtualImage %s must report the missing source", vi.Name)
+		}).WithTimeout(framework.LongTimeout).Should(Succeed())
+
+		By("Creating the missing source VirtualDisk")
+		createSourceVirtualDiskAndWait(ctx, f, sourceName, scPtr)
+		Expect(obs.WaitFor(viobs.BeReady(), framework.LongTimeout)).To(Succeed(), "VirtualImage %s must import the disk", vi.Name)
+		runVirtualMachineFromImageDisk(ctx, f, vi)
+	})
+
+	It("boots a VM from the registry image after its source disk and PVC disappear", func(ctx context.Context) {
+		vd := createSourceVirtualDiskAndWait(ctx, f, "vd-source-to-delete", scPtr)
+		Expect(f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vd), vd)).To(Succeed())
+		sourcePVC := vd.Status.Target.PersistentVolumeClaim
+		Expect(sourcePVC).NotTo(BeEmpty(), "source VirtualDisk %s must have a bound PVC", vd.Name)
+
+		vi := newVirtualImageOnDVCR("vi-after-source-deletion",
+			vibuilder.WithDataSourceObjectRef(v1alpha2.VirtualImageObjectRefKindVirtualDisk, vd.Name),
+		)
+		createVirtualImageAndWait(ctx, f, vi)
+
+		By("Deleting the source VirtualDisk and waiting for Kubernetes to release its PVC")
+		Expect(f.Delete(ctx, vd)).To(Succeed(), "source VirtualDisk %s must delete without deleting the image", vd.Name)
+		Eventually(ctx, func(ctx context.Context) bool {
+			_, err := f.KubeClient().CoreV1().PersistentVolumeClaims(vd.Namespace).Get(ctx, sourcePVC, metav1.GetOptions{})
+			return k8serrors.IsNotFound(err)
+		}).WithTimeout(framework.LongTimeout).Should(BeTrue(), "source PVC %s/%s must disappear", vd.Namespace, sourcePVC)
+
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			g.Expect(f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vi), vi)).To(Succeed())
+			g.Expect(meta.IsStatusConditionFalse(vi.Status.Conditions, vicondition.DatasourceReadyType.String())).To(BeTrue(),
+				"VirtualImage %s must observe source deletion", vi.Name)
+			g.Expect(meta.IsStatusConditionTrue(vi.Status.Conditions, vicondition.ReadyType.String())).To(BeTrue(),
+				"VirtualImage %s must remain ready after source deletion", vi.Name)
+		}).WithTimeout(framework.LongTimeout).Should(Succeed())
+
+		By("Booting a VM from a new disk imported from the surviving image")
+		runVirtualMachineFromImageDisk(ctx, f, vi)
+	})
+})
+
 func newVirtualImageOnDVCR(name string, opts ...vibuilder.Option) *v1alpha2.VirtualImage {
 	baseOpts := []vibuilder.Option{
 		vibuilder.WithName(name),
@@ -537,17 +677,18 @@ func runVirtualMachineFromImageDisk(ctx context.Context, f *framework.Framework,
 	createVirtualDiskAndRunVM(ctx, f, vd, opts...)
 }
 
-func createSourceVirtualDiskAndWait(ctx context.Context, f *framework.Framework, name string, sc *string) *v1alpha2.VirtualDisk {
+func createSourceVirtualDiskAndWait(ctx context.Context, f *framework.Framework, name string, sc *string, opts ...vdbuilder.Option) *v1alpha2.VirtualDisk {
 	GinkgoHelper()
 
-	vd := object.NewVD(
+	defaults := []vdbuilder.Option{
 		vdbuilder.WithName(name),
 		vdbuilder.WithNamespace(f.Namespace().Name),
 		// Incidental source disk: provision from a precreated ClusterVirtualImage.
 		vdbuilder.WithDataSourceObjectRef(v1alpha2.VirtualDiskObjectRefKindClusterVirtualImage, object.PrecreatedCVICustomBIOS),
 		vdbuilder.WithStorageClass(sc),
 		vdbuilder.WithSize(ptr.To(resource.MustParse(vdCreationImageSize))),
-	)
+	}
+	vd := object.NewVD(append(defaults, opts...)...)
 
 	obs := startVirtualDisk(ctx, f, vd, withoutStreamingProgress())
 	vm := runVirtualMachineFromDisks(ctx, f, observedDisk{vd: vd, obs: obs})
@@ -563,6 +704,10 @@ func createSourceVirtualDiskAndWait(ctx context.Context, f *framework.Framework,
 	})
 
 	rememberVirtualDiskNode(ctx, f, vd)
+
+	// The fixture is ready. Some specs explicitly delete it, which changes its
+	// phase to Terminating without resetting the completed provisioning progress.
+	obs.Stop()
 
 	return vd
 }

@@ -64,7 +64,14 @@ func (h LifeCycleHandler) Handle(ctx context.Context, vi *v1alpha2.VirtualImage)
 		return reconcile.Result{}, nil
 	}
 
-	if vi.Status.Phase == v1alpha2.ImageLost || vi.Status.Phase == v1alpha2.ImagePVCLost {
+	// Disk-to-registry imports check the source only when starting an importer.
+	// An existing importer already has a reference to the source PVC.
+	diskToRegistry := vi.Spec.Storage == v1alpha2.StorageContainerRegistry &&
+		vi.Spec.DataSource.Type == v1alpha2.DataSourceTypeObjectRef &&
+		vi.Spec.DataSource.ObjectRef != nil && vi.Spec.DataSource.ObjectRef.Kind == v1alpha2.VirtualDiskKind
+
+	imageLost := vi.Status.Phase == v1alpha2.ImageLost
+	if vi.Status.Phase == v1alpha2.ImagePVCLost || (imageLost && !diskToRegistry) {
 		return reconcile.Result{}, nil
 	}
 
@@ -72,7 +79,7 @@ func (h LifeCycleHandler) Handle(ctx context.Context, vi *v1alpha2.VirtualImage)
 		vi.Status.Phase = v1alpha2.ImagePending
 	}
 
-	if readyCondition.Status != metav1.ConditionTrue && h.sources.Changed(ctx, vi) {
+	if !imageLost && readyCondition.Status != metav1.ConditionTrue && h.sources.Changed(ctx, vi) {
 		h.recorder.Event(
 			vi,
 			corev1.EventTypeNormal,
@@ -95,9 +102,8 @@ func (h LifeCycleHandler) Handle(ctx context.Context, vi *v1alpha2.VirtualImage)
 
 	cb := conditions.NewConditionBuilder(vicondition.ReadyType).Generation(vi.Generation)
 
-	// TODO: Reconciliation in source handlers for ready images should not be blocked by a missing datasource.
 	datasourceReadyCondition, _ := conditions.GetCondition(vicondition.DatasourceReadyType, vi.Status.Conditions)
-	if datasourceReadyCondition.Status != metav1.ConditionTrue || !conditions.IsLastUpdated(datasourceReadyCondition, vi) {
+	if !diskToRegistry && (datasourceReadyCondition.Status != metav1.ConditionTrue || !conditions.IsLastUpdated(datasourceReadyCondition, vi)) {
 		cb.
 			Status(metav1.ConditionFalse).
 			Reason(vicondition.DatasourceNotReady).

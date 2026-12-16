@@ -244,18 +244,7 @@ func (ds ObjectRefDataSource) StoreToDVCR(ctx context.Context, vi *v1alpha2.Virt
 			return ds.viObjectRefOnPvc.StoreToDVCR(ctx, vi, viRef, cb)
 		}
 	case v1alpha2.VirtualDiskKind:
-		viKey := types.NamespacedName{Name: vi.Spec.DataSource.ObjectRef.Name, Namespace: vi.Namespace}
-
-		vd, err := object.FetchObject(ctx, viKey, ds.client, &v1alpha2.VirtualDisk{})
-		if err != nil {
-			return reconcile.Result{}, fmt.Errorf("unable to get VD %s: %w", viKey, err)
-		}
-
-		if vd == nil {
-			return reconcile.Result{}, fmt.Errorf("VD object ref %s is nil", viKey)
-		}
-
-		return ds.vdSyncer.StoreToDVCR(ctx, vi, vd, cb)
+		return ds.vdSyncer.StoreToDVCR(ctx, vi, cb)
 	}
 
 	supgen := supplements.NewGenerator(annotations.VIShortName, vi.Name, vi.Namespace, vi.UID)

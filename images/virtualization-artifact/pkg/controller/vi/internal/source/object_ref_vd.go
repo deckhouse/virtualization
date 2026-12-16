@@ -49,11 +49,18 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/vicondition"
 )
 
+// Source deletion must not make an importer hold the disk PVC indefinitely.
+const diskDeletionImportGracePeriod = 30 * time.Minute
+
+// One registry request must not consume the entire grace period.
+const diskImportRegistryCheckTimeout = 10 * time.Second
+
 type ObjectRefVirtualDisk struct {
 	importerService Importer
 	bounderService  Bounder
 	diskService     *service.DiskService
 	statService     Stat
+	imageChecker    dvcr.ImageChecker
 	dvcrSettings    *dvcr.Settings
 	client          client.Client
 	recorder        eventrecord.EventRecorderLogger
@@ -75,11 +82,12 @@ func NewObjectRefVirtualDisk(
 		recorder:        recorder,
 		diskService:     diskService,
 		statService:     statService,
+		imageChecker:    dvcr.NewImageChecker(client, dvcrSettings),
 		dvcrSettings:    dvcrSettings,
 	}
 }
 
-func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.VirtualImage, vdRef *v1alpha2.VirtualDisk, cb *conditions.ConditionBuilder) (reconcile.Result, error) {
+func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.VirtualImage, cb *conditions.ConditionBuilder) (reconcile.Result, error) {
 	log, ctx := logger.GetDataSourceContext(ctx, "objectref")
 
 	supgen := supplements.NewGenerator(annotations.VIShortName, vi.Name, vi.Namespace, vi.UID)
@@ -90,29 +98,87 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 	}
 
 	condition, _ := conditions.GetCondition(vicondition.ReadyType, vi.Status.Conditions)
-	switch {
-	case IsImageProvisioningFinished(condition):
-		log.Info("Virtual image provisioning finished: clean up")
 
-		cb.
-			Status(metav1.ConditionTrue).
-			Reason(vicondition.Ready).
-			Message("")
+	diskKey := types.NamespacedName{Name: vi.Spec.DataSource.ObjectRef.Name, Namespace: vi.Namespace}
 
-		vi.Status.Phase = v1alpha2.ImageReady
+	vdRef, err := object.FetchObject(ctx, diskKey, ds.client, &v1alpha2.VirtualDisk{})
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("fetch source VirtualDisk %s: %w", diskKey, err)
+	}
 
-		err = ds.importerService.Unprotect(ctx, pod, supgen)
-		if err != nil {
+	sourceReady, _ := conditions.GetCondition(vicondition.DatasourceReadyType, vi.Status.Conditions)
+
+	sourceLost := vdRef == nil || object.IsTerminating(vdRef) ||
+		(vi.Status.SourceUID != nil && vdRef.UID != *vi.Status.SourceUID)
+	if vi.Status.Phase == v1alpha2.ImageLost {
+		cb.Status(metav1.ConditionFalse).Reason(vicondition.ImageLost).Message(condition.Message)
+
+		if sourceLost {
+			return ds.cleanUpDVCRImporter(ctx, supgen)
+		}
+
+		return reconcile.Result{}, nil
+	}
+
+	if sourceLost && vi.Status.Phase == v1alpha2.ImageFailed && condition.Reason == vicondition.ProvisioningFailed.String() {
+		cb.Status(metav1.ConditionFalse).Reason(vicondition.ProvisioningFailed).Message(condition.Message)
+
+		return ds.cleanUpDVCRImporter(ctx, supgen)
+	}
+
+	if vi.Status.Phase == v1alpha2.ImageReady || IsImageProvisioningFinished(condition) {
+		cb.Status(metav1.ConditionTrue).Reason(vicondition.Ready).Message("")
+
+		if sourceLost {
+			return ds.cleanUpDVCRImporter(ctx, supgen)
+		}
+
+		if err := ds.importerService.Unprotect(ctx, pod, supgen); err != nil {
 			return reconcile.Result{}, err
 		}
 
 		return CleanUpSupplements(ctx, vi, ds)
+	}
+
+	var sourceDeletionDeadline time.Time
+
+	if sourceLost {
+		message := fmt.Sprintf("The image import did not complete because the source VirtualDisk %q is no longer available.", diskKey.Name)
+
+		if pod == nil {
+			if vi.Status.Phase == v1alpha2.ImageProvisioning || vi.Status.SourceUID != nil {
+				return ds.failDVCRImport(ctx, vi, cb, supgen, message)
+			}
+		} else {
+			// Anchor the grace period at the moment the source became unavailable,
+			// not at the DatasourceReady condition's transition time. That condition
+			// turns Ready well before the importer pod starts or the user deletes the
+			// disk, so its timestamp would shorten the grace period for no reason.
+			unavailableSince := pod.CreationTimestamp.Time
+			if vdRef != nil && object.IsTerminating(vdRef) && vdRef.DeletionTimestamp != nil && vdRef.DeletionTimestamp.After(unavailableSince) {
+				unavailableSince = vdRef.DeletionTimestamp.Time
+			}
+
+			sourceDeletionDeadline = unavailableSince.Add(diskDeletionImportGracePeriod)
+			if !podutil.IsPodComplete(pod) && (pod.Status.Phase == corev1.PodFailed || object.IsTerminating(pod) || time.Until(sourceDeletionDeadline) <= 0) {
+				return ds.failDVCRImport(ctx, vi, cb, supgen, message)
+			}
+		}
+	}
+
+	switch {
 	case object.IsTerminating(pod):
 		vi.Status.Phase = v1alpha2.ImagePending
 		vi.Status.Progress = ""
 
 		log.Info("Cleaning up...")
 	case pod == nil:
+		if sourceLost || vdRef.Status.Phase != v1alpha2.DiskReady ||
+			sourceReady.Status != metav1.ConditionTrue || !conditions.IsLastUpdated(sourceReady, vi) {
+			cb.Status(metav1.ConditionFalse).Reason(vicondition.DatasourceNotReady).Message("Datasource is not ready.")
+			return reconcile.Result{}, nil
+		}
+
 		if vi.Status.Progress == "" {
 			vi.Status.Progress = "0%"
 		}
@@ -142,6 +208,7 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 			return reconcile.Result{}, err
 		}
 
+		vi.Status.SourceUID = ptr.To(vdRef.UID)
 		vi.Status.Phase = v1alpha2.ImageProvisioning
 		cb.
 			Status(metav1.ConditionFalse).
@@ -158,6 +225,10 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 
 			switch {
 			case errors.Is(err, servicestat.ErrProvisioningFailed):
+				if sourceLost {
+					return ds.failDVCRImport(ctx, vi, cb, supgen, fmt.Sprintf("The image import failed after the source VirtualDisk %q became unavailable.", diskKey.Name))
+				}
+
 				ds.recorder.Event(vi, corev1.EventTypeWarning, v1alpha2.ReasonDataSourceDiskProvisioningFailed, "Disk provisioning failed")
 				cb.
 					Status(metav1.ConditionFalse).
@@ -167,6 +238,39 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 				return reconcile.Result{}, nil
 			default:
 				return reconcile.Result{}, err
+			}
+		}
+
+		registryURL := ds.statService.GetDVCRImageName(pod)
+		if sourceLost {
+			if registryURL == "" {
+				return ds.failDVCRImport(ctx, vi, cb, supgen, "The imported image is not available in the cluster image storage.")
+			}
+
+			const unverifiedImage = "The cluster image storage did not confirm the imported image before the source disk deletion timeout."
+
+			remaining := time.Until(sourceDeletionDeadline)
+			if remaining <= 0 {
+				return ds.failDVCRImport(ctx, vi, cb, supgen, unverifiedImage)
+			}
+
+			checkCtx, cancel := context.WithTimeout(ctx, min(remaining, diskImportRegistryCheckTimeout))
+			exists, err := ds.imageChecker.CheckImageExists(checkCtx, registryURL)
+
+			cancel()
+
+			if err != nil {
+				if time.Until(sourceDeletionDeadline) <= 0 {
+					return ds.failDVCRImport(ctx, vi, cb, supgen, unverifiedImage)
+				}
+
+				cb.Status(metav1.ConditionFalse).Reason(vicondition.Provisioning).Message("Waiting for the cluster image storage to confirm the imported image.")
+
+				return reconcile.Result{}, fmt.Errorf("verify the imported image: %w", err)
+			}
+
+			if !exists {
+				return ds.failDVCRImport(ctx, vi, cb, supgen, "The imported image is not available in the cluster image storage.")
 			}
 		}
 
@@ -180,9 +284,10 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 		vi.Status.CDROM = ds.statService.GetCDROM(pod)
 		vi.Status.Format = ds.statService.GetFormat(pod)
 		vi.Status.Progress = "100%"
-		vi.Status.Target.RegistryURL = ds.statService.GetDVCRImageName(pod)
+		vi.Status.Target.RegistryURL = registryURL
 
 		log.Info("Ready", "progress", vi.Status.Progress, "pod.phase", pod.Status.Phase)
+		// Keep the successful importer until Ready has been saved.
 	default:
 		err = ds.statService.CheckPod(pod)
 		if err != nil {
@@ -190,6 +295,13 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 
 			switch {
 			case errors.Is(err, servicestat.ErrNotInitialized), errors.Is(err, servicestat.ErrNotScheduled):
+				if sourceLost {
+					vi.Status.Phase = v1alpha2.ImageProvisioning
+					cb.Status(metav1.ConditionFalse).Reason(vicondition.Provisioning).Message("The image import has not completed.")
+
+					return reconcile.Result{RequeueAfter: time.Second}, nil
+				}
+
 				cb.
 					Status(metav1.ConditionFalse).
 					Reason(vicondition.ProvisioningNotStarted).
@@ -197,6 +309,10 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 
 				return reconcile.Result{}, nil
 			case errors.Is(err, servicestat.ErrProvisioningFailed):
+				if sourceLost {
+					return ds.failDVCRImport(ctx, vi, cb, supgen, fmt.Sprintf("The image import failed after the source VirtualDisk %q became unavailable.", diskKey.Name))
+				}
+
 				ds.recorder.Event(vi, corev1.EventTypeWarning, v1alpha2.ReasonDataSourceDiskProvisioningFailed, "Disk provisioning failed")
 				cb.
 					Status(metav1.ConditionFalse).
@@ -227,6 +343,28 @@ func (ds ObjectRefVirtualDisk) StoreToDVCR(ctx context.Context, vi *v1alpha2.Vir
 	}
 
 	return reconcile.Result{RequeueAfter: time.Second}, nil
+}
+
+func (ds ObjectRefVirtualDisk) failDVCRImport(ctx context.Context, vi *v1alpha2.VirtualImage, cb *conditions.ConditionBuilder, supgen supplements.Generator, message string) (reconcile.Result, error) {
+	vi.Status.Phase = v1alpha2.ImageFailed
+	vi.Status.Progress = ""
+	cb.Status(metav1.ConditionFalse).Reason(vicondition.ProvisioningFailed).Message(message)
+
+	return ds.cleanUpDVCRImporter(ctx, supgen)
+}
+
+func (ds ObjectRefVirtualDisk) cleanUpDVCRImporter(ctx context.Context, supgen supplements.Generator) (reconcile.Result, error) {
+	// The importer holds the source PVC even after it exits. Do not retain it.
+	requeue, _, err := ds.importerService.CleanUpSupplements(ctx, supgen)
+	if err != nil {
+		return reconcile.Result{}, fmt.Errorf("clean up disk importer: %w", err)
+	}
+
+	if requeue {
+		return reconcile.Result{RequeueAfter: time.Second}, nil
+	}
+
+	return reconcile.Result{}, nil
 }
 
 func (ds ObjectRefVirtualDisk) StoreToPVC(ctx context.Context, vi *v1alpha2.VirtualImage, vdRef *v1alpha2.VirtualDisk, cb *conditions.ConditionBuilder) (reconcile.Result, error) {

@@ -51,6 +51,12 @@ func (w *VirtualDiskWatcher) Watch(mgr manager.Manager, ctr controller.Controlle
 		source.Kind(mgr.GetCache(), &v1alpha2.VirtualDisk{},
 			handler.TypedEnqueueRequestsFromMapFunc(w.enqueueRequestsFromVDs),
 			predicate.TypedFuncs[*v1alpha2.VirtualDisk]{
+				// A VirtualImage can wait for a source VirtualDisk that does not exist
+				// yet: enqueue its reconcile when the disk is created so the image can
+				// pick it up.
+				CreateFunc: func(e event.TypedCreateEvent[*v1alpha2.VirtualDisk]) bool {
+					return true
+				},
 				UpdateFunc: func(e event.TypedUpdateEvent[*v1alpha2.VirtualDisk]) bool {
 					oldInUseCondition, _ := conditions.GetCondition(vdcondition.InUseType, e.ObjectOld.Status.Conditions)
 					newInUseCondition, _ := conditions.GetCondition(vdcondition.InUseType, e.ObjectNew.Status.Conditions)
