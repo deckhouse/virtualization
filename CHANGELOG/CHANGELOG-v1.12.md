@@ -1,5 +1,17 @@
 # Changelog v1.12
 
+## v1.12.7
+
+### core
+
+- **chore** (default): Fixed vulnerabilities:
+- CVE-2026-116591
+- CVE-2026-97044
+- CVE-2026-97047
+- CVE-2026-97048
+- CVE-2026-97049
+- CVE-2026-97053 (!963)
+
 ## v1.12.6
 
 ### core
