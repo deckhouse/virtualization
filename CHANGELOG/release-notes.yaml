@@ -1,3 +1,26 @@
+- version: v1.12.7
+  date: "2026-12-16"
+  highlights:
+    - en: Fixed vulnerabilities in the module.
+      ru: "Устранены уязвимости в модуле."
+  security:
+    module:
+      - en: |-
+          Fixed vulnerabilities:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
+        ru: |-
+          Исправлены уязвимости:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
 - version: v1.12.6
   date: "2026-12-02"
   highlights:
