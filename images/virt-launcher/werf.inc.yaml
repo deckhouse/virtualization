@@ -277,6 +277,7 @@ git:
       - '**/*'
   {{- include "workspace go files" . | nindent 2 }}
 secrets:
+{{- include "svace known hosts secret" . }}
 - id: GOPROXY
   value: {{ .GOPROXY }}
 - id: GOSUMDB
@@ -317,6 +318,10 @@ git:
     stageDependencies:
       install:
         - '*.c'
+{{- with include "svace known hosts secret" . }}
+secrets:
+{{- . }}
+{{- end }}
 shell:
   install:
   - pm install ssh-static -d /

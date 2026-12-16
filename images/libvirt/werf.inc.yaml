@@ -79,6 +79,10 @@ import:
   add: /src/{{ $gitRepoName }}-{{ $version }}
   to: /{{ $gitRepoName }}-{{ $version }}
   before: install
+{{- with include "svace known hosts secret" . }}
+secrets:
+{{- . }}
+{{- end }}
 shell:
   install:
   - pm install ssh-static -d /

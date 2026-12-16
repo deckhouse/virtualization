@@ -13,6 +13,14 @@
 #   - SvaceIgnore - list of regexps to exclude folders from analysis
 # Svace build uploads gathered artifacts to the analyze server
 
+{{/* The build container needs the runner's known_hosts file to verify the Svace server. */}}
+{{- define "svace known hosts secret" }}
+{{- if eq .SVACE_ENABLED "true" }}
+- id: svace-known-hosts
+  src: tmp/svace-known-hosts
+{{- end }}
+{{- end }}
+
 {{- define "image-build.build" }}
 {{-   if eq $.SVACE_ENABLED "true" }}
 echo "Using svace for build"
@@ -37,13 +45,14 @@ cat >> .svace-dir/svace.ignore <<EOF
 {{ trim $content }}
 EOF
 {{- end }}
+svace_ssh_options=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/secrets/svace-known-hosts)
 attempt=0
 retries=5
 success=0
 set +e
 while [[ $attempt -lt $retries ]]; do
-  ssh -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=12 {{ $.SVACE_ANALYZE_SSH_USER }}@{{ $.SVACE_ANALYZE_HOST }} mkdir -p /svace-analyze/{{ $.Commit.Hash }}/{{ .ProjectName }}/.svace-dir
-  rsync -zr --timeout=10 --compress-choice=zstd --partial --append-verify .svace-dir {{ $.SVACE_ANALYZE_SSH_USER }}@{{ $.SVACE_ANALYZE_HOST }}:/svace-analyze/{{ $.Commit.Hash }}/{{ .ProjectName }}/ && success=1 && break
+  ssh "${svace_ssh_options[@]}" -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=12 {{ $.SVACE_ANALYZE_SSH_USER }}@{{ $.SVACE_ANALYZE_HOST }} mkdir -p /svace-analyze/{{ $.Commit.Hash }}/{{ .ProjectName }}/.svace-dir
+  rsync -zr --timeout=10 --compress-choice=zstd --partial --append-verify -e "ssh ${svace_ssh_options[*]}" .svace-dir {{ $.SVACE_ANALYZE_SSH_USER }}@{{ $.SVACE_ANALYZE_HOST }}:/svace-analyze/{{ $.Commit.Hash }}/{{ .ProjectName }}/ && success=1 && break
   sleep 10
   attempt=$((attempt + 1))
 done

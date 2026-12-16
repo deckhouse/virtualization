@@ -25,6 +25,8 @@ config:
       allowFromPaths:
       - ~/go-pkg-cache
   secrets:
+    allowFiles:
+    - tmp/svace-known-hosts
     allowValueIds:
     - SOURCE_REPO
     - DECKHOUSE_PRIVATE_REPO

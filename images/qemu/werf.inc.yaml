@@ -138,6 +138,7 @@ import:
   to: /
   before: install
 secrets:
+{{- include "svace known hosts secret" . }}
 - id: SOURCE_REPO
   value: {{ $.PACKAGE_CLONE_REPO }}
 shell:

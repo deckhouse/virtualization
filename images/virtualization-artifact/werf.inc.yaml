@@ -36,6 +36,7 @@ import:
   to: /src
   before: install
 secrets:
+{{- include "svace known hosts secret" . }}
 - id: GOPROXY
   value: {{ .GOPROXY }}
 - id: GOSUMDB
@@ -51,6 +52,8 @@ shell:
   - go mod download
 {{- include "fox module auth cleanup" . | nindent 2 }}
   setup:
+  - export GOPROXY=$(cat /run/secrets/GOPROXY) GOSUMDB=$(cat /run/secrets/GOSUMDB)
+{{- include "fox module auth" . | nindent 2 }}
   - cd /src/images/virtualization-artifact
   - mkdir /out
   - export GOOS=linux
@@ -88,6 +91,7 @@ shell:
     {{-   include "image-build.build" (set $ "BuildCommand" (printf `go build -ldflags="-s -w" -tags %q -v -o /out/virtualization-audit ./cmd/virtualization-audit` $devTags)) | nindent 4 }}
     {{- end }}
 {{- end }}
+{{- include "fox module auth cleanup" . | nindent 2 }}
 
 # Corpus restore and replay run in the CI child pipeline, after image publication.
 ---

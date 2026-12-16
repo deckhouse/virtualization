@@ -13,11 +13,12 @@ git:
       setup:
         - "**/*.go"
 secrets:
-  - id: GOPROXY
-    value: {{ .GOPROXY }}
-  - id: GOSUMDB
-    value: {{ .GOSUMDB }}
-  {{- include "fox module auth secret" . | nindent 2 }}
+{{- include "svace known hosts secret" . }}
+- id: GOPROXY
+  value: {{ .GOPROXY }}
+- id: GOSUMDB
+  value: {{ .GOSUMDB }}
+{{- include "fox module auth secret" . }}
 mount:
 {{- include "mount points for golang builds" . }}
 shell:

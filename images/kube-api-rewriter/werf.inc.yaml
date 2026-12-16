@@ -29,6 +29,7 @@ import:
     to: /src
     before: install
 secrets:
+{{- include "svace known hosts secret" . }}
 - id: GOPROXY
   value: {{ .GOPROXY }}
 - id: GOSUMDB

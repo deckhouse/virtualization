@@ -34,6 +34,7 @@ import:
 mount:
 {{- include "mount points for golang builds" . }}
 secrets:
+{{- include "svace known hosts secret" . }}
 - id: GOPROXY
   value: {{ .GOPROXY }}
 - id: GOSUMDB

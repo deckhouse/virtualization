@@ -19,6 +19,10 @@ git:
     stageDependencies:
       install:
         - '*.c'
+{{- with include "svace known hosts secret" . }}
+secrets:
+{{- . }}
+{{- end }}
 shell:
   beforeInstall:
   # The v4.0.15 musl-devel config is unavailable from the package registry.
