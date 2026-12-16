@@ -293,6 +293,29 @@
         ru: Снимок диска, созданный с модулем `state-snapshotter` до обновления, может хранить размер больше исходного диска, и тогда его нельзя восстановить в исходный размер. Создайте новый снимок или укажите размер не меньше `.status.persistentVolumeClaimSize` снимка.
       - en: With the `state-snapshotter` module enabled, a failed disk snapshot is retried until it is deleted.
         ru: Если включён модуль `state-snapshotter`, неудавшийся снимок диска создаётся повторно, пока его не удалят.
+- version: v1.12.7
+  date: "2026-12-16"
+  highlights:
+    - en: Fixed vulnerabilities in the module.
+      ru: "Устранены уязвимости в модуле."
+  security:
+    module:
+      - en: |-
+          Fixed vulnerabilities:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
+        ru: |-
+          Исправлены уязвимости:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
 - version: v1.12.6
   date: "2026-12-02"
   highlights:
