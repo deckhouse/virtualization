@@ -28,23 +28,18 @@ const (
 	SyncRangeMin int32 = 10
 	SyncRangeMax int32 = 90
 
-	bulkCeiling      = 45.0
 	iterativeFloor   = 45.0
 	iterativeCeiling = 90.0
 	thresholdFactor  = 0.05
 
 	notConvergingWindow = 10 * time.Second
 
-	bulkTimeRate      = 0.55
 	iterBaseTimeRate  = 0.022
 	iterThrottleRate  = 0.0012
-	bulkMetricWeight  = 0.80
-	bulkTimeWeight    = 0.20
 	iterMetricWeight  = 0.76
 	iterTimeWeight    = 0.24
 	smoothAlphaUp     = 0.18
 	smoothAlphaDown   = 0.34
-	bulkStallSeconds  = 10.0
 	iterStallSeconds  = 8.0
 	finalStallSeconds = 6.0
 )
@@ -97,27 +92,21 @@ func (p *Progress) SyncProgress(record Record) int32 {
 		prev = state.Progress
 	}
 
-	elapsed := record.Now.Sub(record.StartedAt)
-	if elapsed < 0 {
-		elapsed = 0
-	}
-
-	elapsedSec := elapsed.Seconds()
-
-	iterative := isIterative(record)
+	iterative := state.Iterative || isIterative(record)
 	if iterative && !state.Iterative {
 		state.Iterative = true
 		state.IterativeSince = record.Now
-		p.initIterative(record, &state, elapsedSec)
+		p.initIterative(record, &state)
 	}
 
 	if iterative {
 		observeRemaining(record, &state)
+		updateMinRemaining(record, &state)
 	}
 
-	target := bulkTarget(record, elapsedSec)
+	target := bulkTarget(record, prev)
 	if iterative {
-		target = iterativeTarget(record, &state, elapsedSec)
+		target = iterativeTarget(record, &state)
 	}
 
 	maxStep := int32(10)
@@ -137,20 +126,16 @@ func (p *Progress) SyncProgress(record Record) int32 {
 		next = prev + maxStep
 	}
 
-	if next == prev && float64(next) < cap {
+	if iterative && next == prev && float64(next) < cap {
 		lastIncrease := state.LastIncreaseAt
 		if lastIncrease.IsZero() {
 			lastIncrease = record.StartedAt
 		}
 
-		stallWin := stallWindow(record, &state, iterative)
+		stallWin := stallWindow(record, &state)
 		if record.Now.Sub(lastIncrease).Seconds() >= stallWin {
 			next++
 		}
-	}
-
-	if float64(next) > cap {
-		next = int32(cap)
 	}
 
 	if next > prev {
@@ -158,7 +143,6 @@ func (p *Progress) SyncProgress(record Record) int32 {
 	}
 
 	updateMetricState(record, &state)
-	updateMinRemaining(record, &state)
 	state.Progress = next
 	state.LastUpdatedAt = record.Now
 	state.LastIteration = record.Iteration
@@ -189,6 +173,11 @@ func (p *Progress) IsNotConverging(record Record) bool {
 		return false
 	}
 
+	remaining := maxRemaining(record)
+	if remaining <= 0 || remaining < state.MinRemaining {
+		return false
+	}
+
 	return record.Now.Sub(state.MinRemainingAt) >= notConvergingWindow
 }
 
@@ -208,7 +197,7 @@ func (p *Progress) getState(record Record) State {
 	return state
 }
 
-func (p *Progress) initIterative(record Record, state *State, _ float64) {
+func (p *Progress) initIterative(record Record, state *State) {
 	total := record.DataTotalMiB
 	if total <= 0 {
 		total = 1
@@ -258,25 +247,24 @@ func observeRemaining(record Record, state *State) {
 	}
 }
 
-func bulkTarget(record Record, elapsedSec float64) float64 {
-	total := record.DataTotalMiB
-	if total <= 0 {
-		total = 1
+func bulkTarget(record Record, previousProgress int32) float64 {
+	processed := record.DataProcessedMiB
+	if processed < 0 && record.DataRemainingMiB >= 0 {
+		processed = math.Max(0, record.DataTotalMiB-record.DataRemainingMiB)
 	}
 
-	processed := math.Max(record.DataProcessedMiB, 0)
-	metricRatio := clampFloat(processed/total, 0, 1)
-	metricPct := float64(SyncRangeMin) + (bulkCeiling-float64(SyncRangeMin))*metricRatio
-
-	timePct := float64(SyncRangeMin) + elapsedSec*bulkTimeRate
-	if timePct > bulkCeiling {
-		timePct = bulkCeiling
+	if record.DataTotalMiB <= 0 || processed < 0 {
+		// Transfer counters can lag the Running phase. The launcher checks for
+		// stalls using libvirt job statistics, independently of status updates.
+		return float64(previousProgress)
 	}
 
-	return bulkMetricWeight*metricPct + bulkTimeWeight*timePct
+	ratio := clampFloat(processed/record.DataTotalMiB, 0, 1)
+
+	return float64(SyncRangeMin) + (iterativeFloor-float64(SyncRangeMin))*ratio
 }
 
-func iterativeTarget(record Record, state *State, elapsedSec float64) float64 {
+func iterativeTarget(record Record, state *State) float64 {
 	metricRatio := iterativeMetricRatio(state)
 	metricPct := iterativeFloor + (iterativeCeiling-5-iterativeFloor)*metricRatio
 
@@ -287,7 +275,6 @@ func iterativeTarget(record Record, state *State, elapsedSec float64) float64 {
 		iterSince = record.Now
 	}
 
-	iterElapsed := math.Max(0, elapsedSec-record.Now.Sub(iterSince).Seconds()+record.Now.Sub(iterSince).Seconds())
 	iterElapsedSec := math.Max(0, record.Now.Sub(iterSince).Seconds())
 
 	timeRate := iterBaseTimeRate + throttle*iterThrottleRate
@@ -296,8 +283,6 @@ func iterativeTarget(record Record, state *State, elapsedSec float64) float64 {
 	if timePct > iterativeCeiling {
 		timePct = iterativeCeiling
 	}
-
-	_ = iterElapsed
 
 	target := iterMetricWeight*metricPct + iterTimeWeight*timePct
 
@@ -324,17 +309,13 @@ func iterativeMetricRatio(state *State) float64 {
 
 func stageCap(iterative bool) float64 {
 	if !iterative {
-		return bulkCeiling
+		return iterativeFloor - 1
 	}
 
 	return iterativeCeiling
 }
 
-func stallWindow(record Record, state *State, iterative bool) float64 {
-	if !iterative {
-		return bulkStallSeconds
-	}
-
+func stallWindow(record Record, state *State) float64 {
 	if state.Progress >= int32(iterativeCeiling)-2 {
 		return 24.0
 	}

@@ -21,8 +21,12 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	virtv1 "kubevirt.io/api/core/v1"
+
+	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
 
 func TestProgress_MonotonicGrowth(t *testing.T) {
@@ -81,60 +85,128 @@ func TestProgress_SyncRangeCaps(t *testing.T) {
 	}
 }
 
-func TestProgress_StallBump(t *testing.T) {
+func TestProgress_TracksLargeDiskCopyBeforeFirstIteration(t *testing.T) {
 	now := time.Now()
 	p := NewProgress()
-	uid := types.UID("vmop")
 
-	first := p.SyncProgress(Record{
-		OperationUID:     uid,
+	const diskSizeMiB = 60 * 1024
+
+	record := Record{
+		OperationUID:     types.UID("vmop"),
 		Now:              now,
-		StartedAt:        now.Add(-50 * time.Second),
-		PreviousProgress: 30,
+		StartedAt:        now,
+		PreviousProgress: SyncRangeMin,
 		Phase:            virtv1.MigrationRunning,
-		DataTotalMiB:     1024,
-		DataProcessedMiB: 300,
-		DataRemainingMiB: 700,
-	})
-
-	var progress int32
-
-	for i := 1; i <= 5; i++ {
-		stallDuration := time.Duration(i) * time.Duration(bulkStallSeconds+2) * time.Second
-		progress = p.SyncProgress(Record{
-			OperationUID:     uid,
-			Now:              now.Add(stallDuration),
-			StartedAt:        now.Add(-50 * time.Second),
-			PreviousProgress: progress,
-			Phase:            virtv1.MigrationRunning,
-			DataTotalMiB:     1024,
-			DataProcessedMiB: 300,
-			DataRemainingMiB: 700,
-		})
+		HasIteration:     true,
+		DataTotalMiB:     diskSizeMiB,
 	}
 
-	if progress <= first {
-		t.Fatalf("expected stall bump to increase progress beyond %d, got=%d", first, progress)
+	samples := []struct {
+		copiedMiB float64
+		want      int32
+	}{
+		{0, 10},
+		{diskSizeMiB / 4, 18},
+		{diskSizeMiB / 4, 18},
+		{diskSizeMiB / 2, 27},
+		{diskSizeMiB * 3 / 4, 36},
+		{diskSizeMiB, 44},
+	}
+	for i, sample := range samples {
+		record.Now = now.Add(time.Duration(i) * time.Minute)
+		record.DataProcessedMiB = sample.copiedMiB
+
+		record.DataRemainingMiB = diskSizeMiB - sample.copiedMiB
+		if got := p.SyncProgress(record); got != sample.want {
+			t.Fatalf("sample %d: %g MiB copied, got %d%%, want %d%%", i, sample.copiedMiB, got, sample.want)
+		}
+
+		record.PreviousProgress = sample.want
+	}
+
+	record.Now = record.Now.Add(time.Second)
+
+	record.Iteration = 1
+	if got := p.SyncProgress(record); got < int32(iterativeFloor) {
+		t.Fatalf("first memory iteration: got %d%%, want at least %.0f%%", got, iterativeFloor)
 	}
 }
 
-func TestProgress_DegradedModeWithoutMetrics(t *testing.T) {
+func TestIsNotConverging_StartsAtFirstMemoryIteration(t *testing.T) {
 	now := time.Now()
 	p := NewProgress()
-
-	progress := p.SyncProgress(Record{
+	record := Record{
 		OperationUID:     types.UID("vmop"),
 		Now:              now,
-		StartedAt:        now.Add(-2 * time.Minute),
-		PreviousProgress: 10,
-		Phase:            virtv1.MigrationRunning,
-		DataTotalMiB:     unknownMetric,
-		DataProcessedMiB: unknownMetric,
-		DataRemainingMiB: unknownMetric,
-	})
+		StartedAt:        now,
+		HasIteration:     true,
+		DataTotalMiB:     8192,
+		DataProcessedMiB: 8092,
+		DataRemainingMiB: 100,
+	}
+	p.SyncProgress(record)
 
-	if progress < SyncRangeMin || progress > SyncRangeMax {
-		t.Fatalf("expected degraded-mode progress in sync range [%d,%d], got=%d", SyncRangeMin, SyncRangeMax, progress)
+	record.Now = now.Add(time.Minute)
+	record.Iteration = 1
+	record.DataTotalMiB = 12288
+	record.DataRemainingMiB = 4096
+	p.SyncProgress(record)
+
+	record.Now = record.Now.Add(time.Second)
+	if p.IsNotConverging(record) {
+		t.Fatal("the last disk sample must not count towards a memory convergence timeout")
+	}
+
+	record.Now = record.Now.Add(notConvergingWindow)
+	if !p.IsNotConverging(record) {
+		t.Fatal("a stall during the memory phase must report that migration is not converging")
+	}
+
+	record.DataRemainingMiB = 2048
+	if p.IsNotConverging(record) {
+		t.Fatal("a new low in the current sample must clear the convergence warning")
+	}
+}
+
+func TestProgress_BulkKeepsPreviousProgressWithoutMetrics(t *testing.T) {
+	now := time.Unix(1710000000, 0)
+	start := metav1.NewTime(now.Add(-2 * time.Minute))
+	// An in-flight operation may already have reached 45% on an older controller.
+	for _, previous := range []int32{28, 45} {
+		p := NewProgress()
+		vmop := &v1alpha2.VirtualMachineOperation{
+			ObjectMeta: metav1.ObjectMeta{UID: types.UID("vmop")},
+			Status:     v1alpha2.VirtualMachineOperationStatus{Progress: FormatPercent(previous)},
+		}
+		state := &virtv1.VirtualMachineInstanceMigrationState{StartTimestamp: &start}
+		mig := &virtv1.VirtualMachineInstanceMigration{
+			Status: virtv1.VirtualMachineInstanceMigrationStatus{
+				Phase:          virtv1.MigrationRunning,
+				MigrationState: state,
+			},
+		}
+
+		record := BuildRecord(vmop, mig, now)
+		if got := p.SyncProgress(record); got != previous {
+			t.Errorf("without transfer counters: got %d%%, want previous progress %d%%", got, previous)
+		}
+
+		if p.IsNotConverging(record) {
+			t.Error("missing transfer counters must not report a memory convergence warning")
+		}
+
+		const miB = 1024 * 1024
+
+		state.TransferStatus = &virtv1.VirtualMachineInstanceMigrationTransferStatus{
+			DataTotalBytes:     ptr.To(uint64(1024 * miB)),
+			DataProcessedBytes: ptr.To(uint64(768 * miB)),
+			DataRemainingBytes: ptr.To(uint64(256 * miB)),
+			Iteration:          ptr.To(uint32(0)),
+		}
+
+		if got, want := p.SyncProgress(BuildRecord(vmop, mig, now.Add(time.Second))), max(previous, 36); got != want {
+			t.Errorf("with transfer counters: got %d%%, want %d%%", got, want)
+		}
 	}
 }
 
@@ -459,21 +531,21 @@ func TestProgress_AdaptiveStallWindow(t *testing.T) {
 	state := State{Progress: 50, SmoothedRemaining: 100, Threshold: 50}
 	record := Record{Throttle: 0}
 
-	w := stallWindow(record, &state, true)
+	w := stallWindow(record, &state)
 	if w != iterStallSeconds {
 		t.Fatalf("expected base iterative stall window=%v, got=%v", iterStallSeconds, w)
 	}
 
 	state.Progress = int32(iterativeCeiling) - 2
 
-	w = stallWindow(record, &state, true)
+	w = stallWindow(record, &state)
 	if w != 24.0 {
 		t.Fatalf("expected late-stage stall window=24, got=%v", w)
 	}
 
 	state.Progress = int32(iterativeCeiling) - 4
 
-	w = stallWindow(record, &state, true)
+	w = stallWindow(record, &state)
 	if w != 14.0 {
 		t.Fatalf("expected near-end stall window=14, got=%v", w)
 	}
