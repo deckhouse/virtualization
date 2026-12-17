@@ -2,7 +2,7 @@
   "@context": "https://openvex.dev/ns/v0.2.0",
   "@id": "https://openvex.dev/docs/public/vex-virtualization-virt-handler-runc-cve-2026-41579",
   "author": "Deckhouse <contact@deckhouse.io>",
-  "version": 1,
+  "version": 2,
   "statements": [
     {
       "vulnerability": {
@@ -17,8 +17,25 @@
       "justification": "vulnerable_code_cannot_be_controlled_by_adversary",
       "impact_statement": "Уязвимость CVE-2026-41579 требует запуска runc на злонамеренном container image, в котором /dev представлен как symlink, чтобы спровоцировать ограниченное нарушение целостности host filesystem при подготовке rootfs. В образе virt-handler наличие зависимости github.com/opencontainers/runc является транзитивным, однако компонент не предоставляет атакующему управляемый путь для запуска runc на произвольном malicious image с описанными предпосылками. Поэтому уязвимый сценарий для virt-handler и сопутствующего исполнимого файла virt-chroot в рамках ожидаемой модели эксплуатации компонента не достижим.",
       "timestamp": "2026-06-29T00:00:00Z"
+    },
+    {
+      "vulnerability": {
+        "name": "GHSA-jp3c-6v3g-mpxv",
+        "aliases": [
+          "GO-2026-6237"
+        ]
+      },
+      "products": [
+        {
+          "@id": "pkg:golang/github.com/insomniacslk/dhcp@v0.0.0-20230908212754-65c27093e38a"
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "GHSA-jp3c-6v3g-mpxv относится к пакету github.com/insomniacslk/dhcp/dhcpv4/nclient4: метод BroadcastRawUDPConn.ReadFrom не проверяет, что IPv4 payload вмещает заголовок UDP, и паникует на кадре с меньшей длиной. В образе virt-handler модуль github.com/insomniacslk/dhcp нужен только DHCPv6-серверу KubeVirt (pkg/network/dhcp/serverv6); в бинарный файл usr/bin/virt-handler из него попадают только пакеты dhcpv4, dhcpv6, dhcpv6/server6, iana, interfaces и rfc1035label. Пакет dhcpv4/nclient4 в бинарные файлы образа не входит, поэтому уязвимость для образа не достижима. Оценку нужно пересмотреть, если KubeVirt начнёт импортировать dhcpv4/nclient4.",
+      "timestamp": "2026-11-30T00:00:00Z"
     }
   ],
   "timestamp": "2026-06-29T00:00:00Z",
-  "last_updated": "2026-06-29T00:00:00Z"
+  "last_updated": "2026-11-30T00:00:00Z"
 }

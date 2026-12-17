@@ -34,3 +34,4 @@ imageSpec:
     {{- else }}
     entrypoint: ["/usr/bin/virt-api"]
     {{- end }}
+{{- include "vex mitigation" (list $ (printf "%s%s" $.ModuleNamePrefix $.ImageName)) }}
