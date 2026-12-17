@@ -294,7 +294,7 @@
       - en: With the `state-snapshotter` module enabled, a failed disk snapshot is retried until it is deleted.
         ru: Если включён модуль `state-snapshotter`, неудавшийся снимок диска создаётся повторно, пока его не удалят.
 - version: v1.12.7
-  date: "2026-12-16"
+  date: "2026-12-17"
   highlights:
     - en: Fixed vulnerabilities in the module.
       ru: "Устранены уязвимости в модуле."
