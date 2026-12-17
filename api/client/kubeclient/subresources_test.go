@@ -45,7 +45,7 @@ var _ = Describe("Virtual machine subresources", func() {
 	})
 
 	It("freezes the guest file systems until the unfreeze timeout of the claim", func() {
-		err := vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{
+		_, err := vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{
 			UnfreezeTimeout: &metav1.Duration{Duration: time.Minute},
 			ClaimUID:        "uid-1",
 		})
@@ -59,7 +59,9 @@ var _ = Describe("Virtual machine subresources", func() {
 	})
 
 	It("freezes the guest file systems without a timeout and a claim", func() {
-		Expect(vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{})).To(Succeed())
+		result, err := vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result).To(BeNil())
 
 		req := server.lastRequest()
 		Expect(req.query).To(BeEmpty())
@@ -153,7 +155,7 @@ var _ = Describe("Virtual machine subresources", func() {
 		server.handle(respond(http.StatusForbidden, "application/json",
 			statusJSON(http.StatusForbidden, "Forbidden", "freeze is forbidden")))
 
-		err := vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{})
+		_, err := vms.Freeze(ctx, "vm", subv1alpha2.VirtualMachineFreeze{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "unexpected error: %v", err)
 		Expect(err).To(MatchError("freeze is forbidden"))
 	})

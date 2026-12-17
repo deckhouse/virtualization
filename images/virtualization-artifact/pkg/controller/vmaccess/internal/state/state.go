@@ -47,7 +47,9 @@ type Claim struct {
 // State is the virtual machine the coordinator reconciles, with its claims and its lock.
 type State struct {
 	client client.Client
-	key    types.NamespacedName
+	// apiReader reads directly without the cache.
+	apiReader client.Reader
+	key       types.NamespacedName
 
 	VM    *v1alpha2.VirtualMachine
 	KVVM  *virtv1.VirtualMachine
@@ -56,6 +58,8 @@ type State struct {
 	Migration *virtv1.VirtualMachineInstanceMigration
 	// Claims are ordered by creation, so the earlier claim is decided first.
 	Claims []*Claim
+	// VirtualDisks are the virtual disks the claim asks to freeze, by name.
+	VirtualDisks map[string]*v1alpha2.VirtualDisk
 	// Lock is the lock recorded on KVVM, or nil when the virtual machine is not held.
 	Lock *vmaccess.Lock
 	// MalformedLock reports a lock annotation on KVVM that names no claim. Lock is nil then, and
@@ -63,8 +67,8 @@ type State struct {
 	MalformedLock bool
 }
 
-func New(c client.Client, key types.NamespacedName) *State {
-	return &State{client: c, key: key}
+func New(c client.Client, apiReader client.Reader, key types.NamespacedName) *State {
+	return &State{client: c, apiReader: apiReader, key: key}
 }
 
 func (s *State) Key() types.NamespacedName {
@@ -140,7 +144,55 @@ func (s *State) Load(ctx context.Context) error {
 		})
 	}
 
+	return s.loadVirtualDisks(ctx)
+}
+
+// loadVirtualDisks reads the virtual disks resources referenced by all unfinished claims.
+func (s *State) loadVirtualDisks(ctx context.Context) error {
+	s.VirtualDisks = map[string]*v1alpha2.VirtualDisk{}
+
+	for _, c := range s.Claims {
+		if c.Current.Status.Phase == coordinationv1alpha1.AccessClaimPhaseGranted || IsTerminal(c.Current) {
+			continue
+		}
+
+		for _, disk := range c.Current.Spec.VirtualDisks {
+			if _, ok := s.VirtualDisks[disk.Name]; ok {
+				continue
+			}
+
+			key := types.NamespacedName{Namespace: s.key.Namespace, Name: disk.Name}
+
+			vd, err := get(ctx, s.client, key, &v1alpha2.VirtualDisk{})
+			if err != nil {
+				return err
+			}
+
+			// Try to read virtual disk directly on a cache miss.
+			if vd == nil || vd.UID != disk.UID {
+				if vd, err = get(ctx, s.apiReader, key, &v1alpha2.VirtualDisk{}); err != nil {
+					return err
+				}
+			}
+
+			if vd != nil {
+				s.VirtualDisks[disk.Name] = vd
+			}
+		}
+	}
+
 	return nil
+}
+
+func IsTerminal(claim *coordinationv1alpha1.VirtualMachineAccessClaim) bool {
+	switch claim.Status.Phase {
+	case coordinationv1alpha1.AccessClaimPhaseDenied,
+		coordinationv1alpha1.AccessClaimPhaseAborted,
+		coordinationv1alpha1.AccessClaimPhaseCompleted:
+		return true
+	}
+
+	return false
 }
 
 // Holder returns the claim the lock names, or nil when there is no lock or its claim is gone.
@@ -269,7 +321,7 @@ func (s *State) PatchClaims(ctx context.Context) error {
 	return errs
 }
 
-func get[T client.Object](ctx context.Context, c client.Client, key types.NamespacedName, obj T) (T, error) {
+func get[T client.Object](ctx context.Context, c client.Reader, key types.NamespacedName, obj T) (T, error) {
 	var empty T
 
 	if err := c.Get(ctx, key, obj); err != nil {

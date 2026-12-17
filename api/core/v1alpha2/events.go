@@ -171,6 +171,10 @@ const (
 	// confirm the filesystem unfreeze at the end of a snapshot and is left to its own safety unfreeze.
 	ReasonFilesystemUnfreezeNotConfirmed = "FilesystemUnfreezeNotConfirmed"
 
+	// ReasonFilesystemFreezeScope is event reason that tells which filesystems of the VirtualMachine were frozen
+	// while a snapshot of a VirtualDisk was taken: only those on the disk, or all of them and why.
+	ReasonFilesystemFreezeScope = "FilesystemFreezeScope"
+
 	// ReasonAttached is event reason that VirtualMachineIPAddress is attached to VM.
 	ReasonAttached = "Attached"
 	// ReasonNotAttached is event reason that VirtualMachineIPAddress is not attached to VirtualMachine.

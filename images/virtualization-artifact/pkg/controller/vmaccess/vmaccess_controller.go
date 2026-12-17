@@ -44,6 +44,7 @@ func SetupController(
 ) error {
 	r := NewReconciler(
 		mgr.GetClient(),
+		mgr.GetAPIReader(),
 		internal.NewProtectionHandler(),
 		internal.NewLifecycleHandler(service.NewFreezeService(virtClient), eventrecord.NewEventRecorderLogger(mgr, ControllerName), time.Now),
 		internal.NewCleanupHandler(),

@@ -136,6 +136,10 @@ type VirtualMachineRemoveVolume struct {
 // JSON name of the ClaimUID fields, as the query parameters are converted into these types.
 const ClaimUIDParam = "claimUID"
 
+// VirtualDisksParam is the query parameter the freeze call carries VirtualDisks in. It matches the json tag
+// of VirtualDisks, which the conversion of the call options reads.
+const VirtualDisksParam = "virtualDisks"
+
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +k8s:conversion-gen:explicit-from=net/url.Values
 
@@ -147,7 +151,26 @@ type VirtualMachineFreeze struct {
 	// machine, the apiserver rejects a call without its UID; with no claim holding it, a call proceeds with
 	// or without one.
 	ClaimUID string `json:"claimUID,omitempty"`
+	// Names of the virtual disks whose guest filesystems are frozen. Empty means all filesystems. All
+	// filesystems are still frozen when those of the disks cannot be frozen apart from the others, as the
+	// response reports.
+	VirtualDisks []string `json:"virtualDisks,omitempty"`
 }
+
+// VirtualMachineFreezeResult is the response to a successful freeze: which filesystems were frozen.
+type VirtualMachineFreezeResult struct {
+	// Scope of the freeze: `VirtualDisks` for only the filesystems of the requested disks, `VirtualMachine`
+	// for all filesystems.
+	Scope string `json:"scope"`
+	// Why all filesystems were frozen although virtual disks were requested: `FilesystemSpansOtherDisks`,
+	// `FilesystemNotFound`, `FilesystemDisksUnknown` or `FilesystemsChanged`.
+	Reason string `json:"reason,omitempty"`
+}
+
+const (
+	FreezeScopeVirtualDisks   = "VirtualDisks"
+	FreezeScopeVirtualMachine = "VirtualMachine"
+)
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +k8s:conversion-gen:explicit-from=net/url.Values

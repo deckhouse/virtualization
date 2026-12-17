@@ -5,5 +5,5 @@ firmware:
   edk2: stable202611
   acpica: "20260930"
 core:
-  kubevirt: v1.9.1-v12n.3
+  kubevirt: v1.9.1-v12n.4
   distribution: v3.1.1-v12n.9

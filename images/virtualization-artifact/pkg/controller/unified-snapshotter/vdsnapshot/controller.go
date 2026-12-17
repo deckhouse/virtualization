@@ -557,7 +557,17 @@ func (r *Reconciler) reconcileImport(ctx context.Context, vds *v1alpha2.VirtualD
 func (r *Reconciler) finishAsReady(ctx context.Context, vds *v1alpha2.VirtualDiskSnapshot, parent *metav1.OwnerReference, claim *coordinationv1alpha1.VirtualMachineAccessClaim) (ctrl.Result, error) {
 	switch {
 	case claim != nil:
+		// reportFreeze goes first: the SDK status write reloads vds and drops unsaved status changes.
+		if err := r.reportFreeze(ctx, vds, claim); err != nil {
+			return ctrl.Result{}, err
+		}
+
 		vds.Status.Consistent = ptr.To(accessclaim.Consistent(claim))
+
+		if message := accessclaim.FreezeMessage(claim); message != "" {
+			r.Recorder.Event(vds, corev1.EventTypeNormal, v1alpha2.ReasonFilesystemFreezeScope, message)
+		}
+
 		if message, notConfirmed := accessclaim.UnfreezeNotConfirmed(claim); notConfirmed {
 			r.Recorder.Event(vds, corev1.EventTypeWarning, v1alpha2.ReasonFilesystemUnfreezeNotConfirmed, message)
 		}
@@ -573,6 +583,23 @@ func (r *Reconciler) finishAsReady(ctx context.Context, vds *v1alpha2.VirtualDis
 		slog.Bool("consistent", vds.Status.Consistent != nil && *vds.Status.Consistent))
 
 	return ctrl.Result{}, r.patchStatus(ctx, vds)
+}
+
+// reportFreeze writes the guest freeze report into the condition
+// status.captureState.domainSpecificController.
+//
+// Note: the usual Ready condition is owned by the snapshotter core.
+func (r *Reconciler) reportFreeze(ctx context.Context, vds *v1alpha2.VirtualDiskSnapshot, claim *coordinationv1alpha1.VirtualMachineAccessClaim) error {
+	reason, message := accessclaim.ReadyReport(claim)
+	if message == "" {
+		return nil
+	}
+
+	return r.sdk().DomainCaptureStatus(&adapter.VirtualDiskSnapshotAdapter{VDS: vds}).
+		Phase(snapshotsdk.PhaseFinished).
+		Reason(snapshotsdk.Reason(reason)).
+		Message(message).
+		Apply(ctx)
 }
 
 func (r *Reconciler) finishAsFailed(ctx context.Context, vds *v1alpha2.VirtualDiskSnapshot) (ctrl.Result, error) {

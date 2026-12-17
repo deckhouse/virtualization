@@ -39,8 +39,8 @@ func (c *fakeVirtualMachines) PortForward(name string, opts v1alpha2.VirtualMach
 	return nil, nil
 }
 
-func (c *fakeVirtualMachines) Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) error {
-	return nil
+func (c *fakeVirtualMachines) Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) (*v1alpha2.VirtualMachineFreezeResult, error) {
+	return nil, nil
 }
 
 func (c *fakeVirtualMachines) Unfreeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineUnfreeze) error {

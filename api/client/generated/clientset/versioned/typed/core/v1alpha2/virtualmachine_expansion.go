@@ -38,7 +38,7 @@ type VirtualMachineExpansion interface {
 	// holds the display and leaves them alone. See SerialConsole about Probe.
 	SPICE(ctx context.Context, name string, options *SPICEOptions) (StreamInterface, *v1alpha2.VirtualMachineSession, error)
 	PortForward(name string, opts v1alpha2.VirtualMachinePortForward) (StreamInterface, error)
-	Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) error
+	Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) (*v1alpha2.VirtualMachineFreezeResult, error)
 	Unfreeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineUnfreeze) error
 	AddVolume(ctx context.Context, name string, opts v1alpha2.VirtualMachineAddVolume) error
 	RemoveVolume(ctx context.Context, name string, opts v1alpha2.VirtualMachineRemoveVolume) error
@@ -89,8 +89,8 @@ func (c *virtualMachines) PortForward(name string, opts v1alpha2.VirtualMachineP
 	return nil, fmt.Errorf("not implemented")
 }
 
-func (c *virtualMachines) Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) error {
-	return fmt.Errorf("not implemented")
+func (c *virtualMachines) Freeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineFreeze) (*v1alpha2.VirtualMachineFreezeResult, error) {
+	return nil, fmt.Errorf("not implemented")
 }
 
 func (c *virtualMachines) Unfreeze(ctx context.Context, name string, opts v1alpha2.VirtualMachineUnfreeze) error {

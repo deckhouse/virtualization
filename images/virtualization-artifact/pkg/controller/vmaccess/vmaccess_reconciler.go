@@ -40,18 +40,20 @@ type Watcher interface {
 	Watch(mgr manager.Manager, ctr controller.Controller) error
 }
 
-func NewReconciler(client client.Client, handlers ...Handler) *Reconciler {
+func NewReconciler(client client.Client, apiReader client.Reader, handlers ...Handler) *Reconciler {
 	return &Reconciler{
-		client:   client,
-		handlers: handlers,
+		client:    client,
+		apiReader: apiReader,
+		handlers:  handlers,
 	}
 }
 
 // Reconciler is keyed by virtual machine, not by claim: every decision about one virtual machine is made
 // in one place, one at a time.
 type Reconciler struct {
-	client   client.Client
-	handlers []Handler
+	client    client.Client
+	apiReader client.Reader
+	handlers  []Handler
 }
 
 func (r *Reconciler) SetupController(_ context.Context, mgr manager.Manager, ctr controller.Controller) error {
@@ -71,7 +73,7 @@ func (r *Reconciler) SetupController(_ context.Context, mgr manager.Manager, ctr
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	s := state.New(r.client, req.NamespacedName)
+	s := state.New(r.client, r.apiReader, req.NamespacedName)
 	if err := s.Load(ctx); err != nil {
 		return reconcile.Result{}, err
 	}

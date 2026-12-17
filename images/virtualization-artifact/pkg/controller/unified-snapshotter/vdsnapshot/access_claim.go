@@ -83,7 +83,7 @@ func (r *Reconciler) claimAccess(ctx context.Context, vds *v1alpha2.VirtualDiskS
 		return nil, r.markStartedOnUnattachedDisk(ctx, vds)
 	}
 
-	return accessclaim.Create(ctx, r.Client, r.APIReader, vds, vm, vds.Spec.RequiredConsistency)
+	return accessclaim.Create(ctx, r.Client, r.APIReader, vds, vm, vds.Spec.RequiredConsistency, []*v1alpha2.VirtualDisk{vd})
 }
 
 // markStartedOnUnattachedDisk persists the mark before the capture starts, so later passes tell the snapshot

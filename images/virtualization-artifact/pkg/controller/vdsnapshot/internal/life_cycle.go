@@ -162,14 +162,13 @@ func (h LifeCycleHandler) Handle(ctx context.Context, vdSnapshot *v1alpha2.Virtu
 			return reconcile.Result{RequeueAfter: statusWriteRecheck}, nil
 		}
 
+		_, readyMessage := accessclaim.ReadyReport(claim)
 		vdSnapshot.Status.Phase = v1alpha2.VirtualDiskSnapshotPhaseReady
 		vdSnapshot.Status.VolumeSnapshotName = vs.Name
-		// An unconfirmed unfreeze stays in the condition: the guest may still be frozen.
-		message, _ := accessclaim.UnfreezeNotConfirmed(claim)
 		cb.
 			Status(metav1.ConditionTrue).
 			Reason(vdscondition.VirtualDiskSnapshotReady).
-			Message(message)
+			Message(readyMessage)
 
 		if parent != nil {
 			if err = h.settleChildConsistency(ctx, vdSnapshot, parent); err != nil {
@@ -470,7 +469,7 @@ func (h LifeCycleHandler) requestAccess(
 	if claim == nil {
 		switch {
 		case vdSnapshot.Status.Phase == v1alpha2.VirtualDiskSnapshotPhasePending:
-			claim, err = accessclaim.Create(ctx, h.client, h.apiReader, vdSnapshot, vm, vdSnapshot.Spec.RequiredConsistency)
+			claim, err = accessclaim.Create(ctx, h.client, h.apiReader, vdSnapshot, vm, vdSnapshot.Spec.RequiredConsistency, []*v1alpha2.VirtualDisk{vd})
 			if err != nil {
 				setPhaseConditionToFailed(cb, &vdSnapshot.Status.Phase, err)
 				return nil, reconcile.Result{}, false, err
@@ -565,16 +564,20 @@ func (h LifeCycleHandler) settleVerdict(
 
 	vdSnapshot.Status.Consistent = ptr.To(accessclaim.Consistent(claim))
 
-	message, notConfirmed := accessclaim.UnfreezeNotConfirmed(claim)
-	if notConfirmed {
+	if message := accessclaim.FreezeMessage(claim); message != "" {
+		h.recorder.Event(vdSnapshot, corev1.EventTypeNormal, v1alpha2.ReasonFilesystemFreezeScope, message)
+	}
+
+	if message, notConfirmed := accessclaim.UnfreezeNotConfirmed(claim); notConfirmed {
 		h.recorder.Event(vdSnapshot, corev1.EventTypeWarning, v1alpha2.ReasonFilesystemUnfreezeNotConfirmed, message)
 	}
 
+	_, readyMessage := accessclaim.ReadyReport(claim)
 	vdSnapshot.Status.Phase = v1alpha2.VirtualDiskSnapshotPhaseReady
 	cb.
 		Status(metav1.ConditionTrue).
 		Reason(vdscondition.VirtualDiskSnapshotReady).
-		Message(message)
+		Message(readyMessage)
 
 	return h.backfillOriginalSize(ctx, vs)
 }

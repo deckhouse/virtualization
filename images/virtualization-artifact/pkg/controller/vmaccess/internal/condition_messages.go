@@ -86,6 +86,10 @@ func msgFreezeNotConfirmed(vm string, timeout time.Duration) string {
 	return fmt.Sprintf("The guest of the virtual machine %q did not confirm the filesystem freeze within %s.", vm, timeout)
 }
 
+func msgVirtualDiskRecreated(disk string) string {
+	return fmt.Sprintf("The virtual disk %q was deleted or recreated after the snapshot was requested, so the snapshot was not taken. Take the snapshot again.", disk)
+}
+
 func msgVMRecreated(vm string) string {
 	return fmt.Sprintf("The virtual machine %q was deleted or recreated while the snapshot was being taken.", vm)
 }

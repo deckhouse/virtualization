@@ -250,7 +250,7 @@ func (r *Reconciler) reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// The children are planned only once the coordinator grants the access, so no disk is captured
 	// before it.
 	if claim == nil {
-		claim, err = accessclaim.Create(ctx, r.Client, r.APIReader, vms, vm, vms.Spec.RequiredConsistency)
+		claim, err = accessclaim.Create(ctx, r.Client, r.APIReader, vms, vm, vms.Spec.RequiredConsistency, nil)
 		if err != nil {
 			return ctrl.Result{}, err
 		}

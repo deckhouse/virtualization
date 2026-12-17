@@ -161,7 +161,7 @@ func (h *LifecycleHandler) Handle(ctx context.Context, s *state.State) (reconcil
 			continue
 		}
 		// A finished claim without the lock needs no in-memory tracking.
-		if isTerminal(c.Changed) || c.Changed.DeletionTimestamp != nil {
+		if state.IsTerminal(c.Changed) || c.Changed.DeletionTimestamp != nil {
 			h.forget(c.Changed.UID)
 			continue
 		}
@@ -300,6 +300,11 @@ func (h *LifecycleHandler) decide(ctx context.Context, s *state.State, c *state.
 		return reconcile.Result{}, nil
 	}
 
+	if disk := recreatedVirtualDisk(s, claim); disk != "" {
+		h.deny(claim, vmaccondition.VirtualMachineStateChanged, msgVirtualDiskRecreated(disk))
+		return reconcile.Result{}, nil
+	}
+
 	running := isRunning(s.KVVMI)
 	if running && wantsFreeze(claim) && !state.AgentConnected(s.KVVMI) && freezePolicy(claim) == coordinationv1alpha1.FreezePolicyRequired {
 		h.deny(claim, vmaccondition.FilesystemFreezeFailed, msgAgentNotConnected(vm))
@@ -334,7 +339,7 @@ func (h *LifecycleHandler) handleHolder(ctx context.Context, s *state.State, c *
 	claim.Status.VirtualMachineInstanceUID = s.Lock.VMIUID
 	h.lockLost.reset(claim.UID)
 
-	if !isTerminal(claim) && claim.DeletionTimestamp == nil {
+	if !state.IsTerminal(claim) && claim.DeletionTimestamp == nil {
 		var res reconcile.Result
 
 		switch claim.Status.Phase {
@@ -344,7 +349,7 @@ func (h *LifecycleHandler) handleHolder(ctx context.Context, s *state.State, c *
 			res = h.watchFreezing(ctx, s, claim)
 		}
 
-		if !isTerminal(claim) {
+		if !state.IsTerminal(claim) {
 			return res, nil
 		}
 	}
@@ -396,7 +401,7 @@ func (h *LifecycleHandler) endLostLock(claim *coordinationv1alpha1.VirtualMachin
 func lostLockSession(s *state.State) *state.Claim {
 	holder := s.Holder()
 	for _, c := range s.Claims {
-		if c != holder && !isTerminal(c.Changed) && c.Changed.DeletionTimestamp == nil && tookLock(c.Changed) {
+		if c != holder && !state.IsTerminal(c.Changed) && c.Changed.DeletionTimestamp == nil && tookLock(c.Changed) {
 			return c
 		}
 	}
@@ -444,7 +449,9 @@ func (h *LifecycleHandler) startSession(ctx context.Context, s *state.State, cla
 	case !wantsFreeze(claim):
 		h.grant(claim, vmaccondition.NotRequired, msgNotRequiredNotRequested(vm))
 		return h.deadlineRequeue(claim)
-	case isFrozen(s.KVVMI):
+	case isFrozen(s.KVVMI) && len(claim.Spec.VirtualDisks) == 0:
+		// - Grant claim for the whole machine when guest is already frozen.
+		// - Claim for virtual disks needs a freeze result and is handled below.
 		h.grant(claim, vmaccondition.Frozen, msgFrozen(vm))
 		return h.deadlineRequeue(claim)
 	case !state.AgentConnected(s.KVVMI) && freezePolicy(claim) == coordinationv1alpha1.FreezePolicyBestEffort:
@@ -466,8 +473,10 @@ func (h *LifecycleHandler) startSession(ctx context.Context, s *state.State, cla
 		return reconcile.Result{}
 	}
 
-	if h.sendFreeze(ctx, s, claim) {
+	if result, ok := h.sendFreeze(ctx, s, claim); ok {
 		h.grant(claim, vmaccondition.Frozen, msgFrozen(vm))
+		claim.Status.Freeze = result
+
 		return h.deadlineRequeue(claim)
 	}
 
@@ -537,8 +546,7 @@ func instanceReplaced(s *state.State, claim *coordinationv1alpha1.VirtualMachine
 	return isRunning(s.KVVMI) && s.KVVMI.UID != claim.Status.VirtualMachineInstanceUID
 }
 
-// stateChanged reports a change of the virtual machine that ends the session of a claim holding the lock,
-// or an empty reason.
+// stateChanged returns a human-readable description of VM state changes.
 func (h *LifecycleHandler) stateChanged(s *state.State, claim *coordinationv1alpha1.VirtualMachineAccessClaim) (vmaccondition.GrantedReason, string) {
 	vm := s.Key().Name
 
@@ -620,7 +628,7 @@ func (h *LifecycleHandler) finish(ctx context.Context, s *state.State, c *state.
 // sessionEndedAt returns when the session of a claim that reached finish was over: the time of its verdict,
 // or of its deletion when it was deleted before any verdict.
 func sessionEndedAt(claim *coordinationv1alpha1.VirtualMachineAccessClaim) time.Time {
-	if !isTerminal(claim) && claim.DeletionTimestamp != nil {
+	if !state.IsTerminal(claim) && claim.DeletionTimestamp != nil {
 		return claim.DeletionTimestamp.Time
 	}
 
@@ -670,22 +678,40 @@ func (h *LifecycleHandler) release(ctx context.Context, s *state.State, claimUID
 	return nil
 }
 
-// sendFreeze requests the freeze, at most once per RequestResendInterval, and reports whether a request
-// went through.
-func (h *LifecycleHandler) sendFreeze(ctx context.Context, s *state.State, claim *coordinationv1alpha1.VirtualMachineAccessClaim) bool {
+// sendFreeze requests the freeze of the claim's virtual disks and returns which filesystems were frozen.
+// Freeze requests are rate-limited: calls made less than RequestResendInterval after the previous request are ignored.
+func (h *LifecycleHandler) sendFreeze(ctx context.Context, s *state.State, claim *coordinationv1alpha1.VirtualMachineAccessClaim) (*coordinationv1alpha1.FreezeResult, bool) {
 	if !h.freezeSent.due(claim.UID, h.now(), RequestResendInterval) {
-		return false
+		return nil, false
 	}
 
 	unfreezeTimeout := FreezeConfirmTimeout + claim.Spec.Timeout.Duration + SafetyUnfreezeMargin
 
-	key := s.Key()
-	if err := h.freezer.Freeze(ctx, key.Namespace, key.Name, claim.UID, unfreezeTimeout); err != nil {
-		logger.FromContext(ctx).Warn("failed to request the filesystem freeze, will retry", logger.SlogErr(err))
-		return false
+	var disks []string
+	for _, disk := range claim.Spec.VirtualDisks {
+		disks = append(disks, disk.Name)
 	}
 
-	return true
+	key := s.Key()
+
+	result, err := h.freezer.Freeze(ctx, key.Namespace, key.Name, claim.UID, unfreezeTimeout, disks)
+	if err != nil {
+		logger.FromContext(ctx).Warn("failed to request the filesystem freeze, will retry", logger.SlogErr(err))
+		return nil, false
+	}
+
+	return result, true
+}
+
+// recreatedVirtualDisk returns the first name of the virtual disk that is absent or was recreated.
+func recreatedVirtualDisk(s *state.State, claim *coordinationv1alpha1.VirtualMachineAccessClaim) string {
+	for _, disk := range claim.Spec.VirtualDisks {
+		if vd := s.VirtualDisks[disk.Name]; vd == nil || vd.UID != disk.UID {
+			return disk.Name
+		}
+	}
+
+	return ""
 }
 
 // sendUnfreeze requests the unfreeze, at most once per RequestResendInterval, and reports whether a
@@ -807,17 +833,6 @@ func grantedReason(claim *coordinationv1alpha1.VirtualMachineAccessClaim) vmacco
 	}
 
 	return ""
-}
-
-func isTerminal(claim *coordinationv1alpha1.VirtualMachineAccessClaim) bool {
-	switch claim.Status.Phase {
-	case coordinationv1alpha1.AccessClaimPhaseDenied,
-		coordinationv1alpha1.AccessClaimPhaseAborted,
-		coordinationv1alpha1.AccessClaimPhaseCompleted:
-		return true
-	}
-
-	return false
 }
 
 func wantsFreeze(claim *coordinationv1alpha1.VirtualMachineAccessClaim) bool {

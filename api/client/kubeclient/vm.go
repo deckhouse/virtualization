@@ -20,6 +20,7 @@ Initially copied from https://github.com/kubevirt/kubevirt/blob/main/staging/src
 package kubeclient
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -156,7 +157,8 @@ func (v vm) PortForward(name string, opts subv1alpha2.VirtualMachinePortForward)
 	return asyncSubresourceHelper(v.config, v.resource, v.namespace, name, "portforward", params)
 }
 
-func (v vm) Freeze(ctx context.Context, name string, opts subv1alpha2.VirtualMachineFreeze) error {
+// Freeze freezes the guest filesystems and returns which filesystems were frozen.
+func (v vm) Freeze(ctx context.Context, name string, opts subv1alpha2.VirtualMachineFreeze) (*subv1alpha2.VirtualMachineFreezeResult, error) {
 	path := fmt.Sprintf(subresourceURLTpl, v.namespace, v.resource, name, "freeze")
 
 	unfreezeTimeout := virtv1.FreezeUnfreezeTimeout{
@@ -169,7 +171,7 @@ func (v vm) Freeze(ctx context.Context, name string, opts subv1alpha2.VirtualMac
 
 	body, err := json.Marshal(&unfreezeTimeout)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	req := v.restClient.Put().AbsPath(path).Body(body)
@@ -177,7 +179,26 @@ func (v vm) Freeze(ctx context.Context, name string, opts subv1alpha2.VirtualMac
 		req = req.Param(subv1alpha2.ClaimUIDParam, opts.ClaimUID)
 	}
 
-	return req.Do(ctx).Error()
+	for _, disk := range opts.VirtualDisks {
+		req = req.Param(subv1alpha2.VirtualDisksParam, disk)
+	}
+
+	res := req.Do(ctx)
+	if err := res.Error(); err != nil {
+		return nil, err
+	}
+
+	raw, err := res.Raw()
+	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
+		return nil, err
+	}
+
+	var result subv1alpha2.VirtualMachineFreezeResult
+	if err = json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse the freeze result %q: %w", raw, err)
+	}
+
+	return &result, nil
 }
 
 func (v vm) Unfreeze(ctx context.Context, name string, opts subv1alpha2.VirtualMachineUnfreeze) error {

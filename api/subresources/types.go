@@ -86,6 +86,7 @@ type VirtualMachineFreeze struct {
 
 	UnfreezeTimeout *metav1.Duration
 	ClaimUID        string
+	VirtualDisks    []string
 }
 
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object

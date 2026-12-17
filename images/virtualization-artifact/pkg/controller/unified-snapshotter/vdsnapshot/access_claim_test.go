@@ -118,11 +118,13 @@ func TestReconcile_AStandaloneSnapshotRequestsAccess(t *testing.T) {
 		requiredConsistency bool
 		access              []coordinationv1alpha1.AccessMode
 		policy              *coordinationv1alpha1.FreezePolicy
+		virtualDisks        []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk
 	}{
 		"consistency required": {
 			requiredConsistency: true,
 			access:              []coordinationv1alpha1.AccessMode{coordinationv1alpha1.AccessModeSnapshot, coordinationv1alpha1.AccessModeFreeze},
 			policy:              ptr.To(coordinationv1alpha1.FreezePolicyRequired),
+			virtualDisks:        []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{{Name: "vd1", UID: "vd1-uid"}},
 		},
 		"consistency not required": {
 			requiredConsistency: false,
@@ -142,6 +144,10 @@ func TestReconcile_AStandaloneSnapshotRequestsAccess(t *testing.T) {
 
 			if !slices.Equal(claim.Spec.Access, tc.access) || !reflect.DeepEqual(claim.Spec.FreezePolicy, tc.policy) {
 				t.Errorf("claim access = %v, policy = %v; want %v, %v", claim.Spec.Access, claim.Spec.FreezePolicy, tc.access, tc.policy)
+			}
+
+			if !slices.Equal(claim.Spec.VirtualDisks, tc.virtualDisks) {
+				t.Errorf("claim virtual disks = %v, want %v", claim.Spec.VirtualDisks, tc.virtualDisks)
 			}
 
 			if claim.Spec.VirtualMachine.UID != "vm1-uid" {

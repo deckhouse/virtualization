@@ -25,6 +25,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/deckhouse/virtualization/api/client/kubeclient"
+	coordinationv1alpha1 "github.com/deckhouse/virtualization/api/coordination/v1alpha1"
 	subv1alpha2 "github.com/deckhouse/virtualization/api/subresources/v1alpha2"
 )
 
@@ -39,18 +40,34 @@ func NewFreezeService(virtClient kubeclient.Client) *FreezeService {
 	return &FreezeService{virtClient: virtClient}
 }
 
-// Freeze asks the guest to freeze its filesystem. unfreezeTimeout arms the safety unfreeze in the guest,
-// which unfreezes it even if the coordinator never asks.
-func (s *FreezeService) Freeze(ctx context.Context, namespace, name string, claimUID types.UID, unfreezeTimeout time.Duration) error {
-	err := s.virtClient.VirtualMachines(namespace).Freeze(ctx, name, subv1alpha2.VirtualMachineFreeze{
+// Freeze asks the guest to freeze the filesystems of virtualDisks, or all its filesystems.
+func (s *FreezeService) Freeze(ctx context.Context, namespace, name string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error) {
+	result, err := s.virtClient.VirtualMachines(namespace).Freeze(ctx, name, subv1alpha2.VirtualMachineFreeze{
 		UnfreezeTimeout: &metav1.Duration{Duration: unfreezeTimeout},
 		ClaimUID:        string(claimUID),
+		VirtualDisks:    virtualDisks,
 	})
 	if err != nil {
-		return fmt.Errorf("freeze the filesystem of the virtual machine %s/%s: %w", namespace, name, err)
+		return nil, fmt.Errorf("freeze the filesystem of the virtual machine %s/%s: %w", namespace, name, err)
 	}
 
-	return nil
+	if result != nil && result.Scope == subv1alpha2.FreezeScopeVirtualDisks {
+		return &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualDisks}, nil
+	}
+
+	frozen := &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualMachine}
+
+	if result != nil {
+		switch reason := coordinationv1alpha1.FreezeScopeReason(result.Reason); reason {
+		case coordinationv1alpha1.FreezeScopeReasonFilesystemSpansOtherDisks,
+			coordinationv1alpha1.FreezeScopeReasonFilesystemNotFound,
+			coordinationv1alpha1.FreezeScopeReasonFilesystemDisksUnknown,
+			coordinationv1alpha1.FreezeScopeReasonFilesystemsChanged:
+			frozen.Reason = reason
+		}
+	}
+
+	return frozen, nil
 }
 
 // Unfreeze asks the guest to unfreeze its filesystem.

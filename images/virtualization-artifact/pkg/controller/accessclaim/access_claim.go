@@ -23,6 +23,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -86,15 +88,31 @@ func get(ctx context.Context, readers []client.Reader, namespace, name string) (
 
 // Create creates the claim of snapshot for vm, owned by snapshot, and returns it. A claim that already
 // exists is returned as is. A snapshot with requiredConsistency asks for the capture under a freeze that
-// must succeed; any other snapshot asks for the capture alone.
-func Create(ctx context.Context, c client.Client, apiReader client.Reader, snapshot client.Object, vm *v1alpha2.VirtualMachine, requiredConsistency bool) (*coordinationv1alpha1.VirtualMachineAccessClaim, error) {
+// must succeed, of the filesystems of freezeDisks or of all filesystems when freezeDisks is empty; any other
+// snapshot asks for the capture alone.
+func Create(
+	ctx context.Context,
+	c client.Client,
+	apiReader client.Reader,
+	snapshot client.Object,
+	vm *v1alpha2.VirtualMachine,
+	requiredConsistency bool,
+	freezeDisks []*v1alpha2.VirtualDisk,
+) (*coordinationv1alpha1.VirtualMachineAccessClaim, error) {
 	modes := []coordinationv1alpha1.AccessMode{coordinationv1alpha1.AccessModeSnapshot}
 
-	var policy *coordinationv1alpha1.FreezePolicy
+	var (
+		policy       *coordinationv1alpha1.FreezePolicy
+		virtualDisks []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk
+	)
 
 	if requiredConsistency {
 		modes = append(modes, coordinationv1alpha1.AccessModeFreeze)
 		policy = ptr.To(coordinationv1alpha1.FreezePolicyRequired)
+
+		for _, vd := range freezeDisks {
+			virtualDisks = append(virtualDisks, coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{Name: vd.Name, UID: vd.UID})
+		}
 	}
 
 	claim := &coordinationv1alpha1.VirtualMachineAccessClaim{
@@ -110,6 +128,7 @@ func Create(ctx context.Context, c client.Client, apiReader client.Reader, snaps
 			},
 			Access:       modes,
 			FreezePolicy: policy,
+			VirtualDisks: virtualDisks,
 			Timeout:      metav1.Duration{Duration: Timeout},
 		},
 	}
@@ -205,6 +224,66 @@ func unfrozen(claim *coordinationv1alpha1.VirtualMachineAccessClaim) *metav1.Con
 func Consistent(claim *coordinationv1alpha1.VirtualMachineAccessClaim) bool {
 	return IsCompleted(claim) && claim.Status.GrantedAt != nil &&
 		(claim.Status.Frozen || claim.Status.VirtualMachineInstanceUID == "")
+}
+
+// FreezeMessage returns which filesystems the session froze.
+// The result is not empty for a snapshot that asked to freeze the individual disks.
+func FreezeMessage(claim *coordinationv1alpha1.VirtualMachineAccessClaim) string {
+	if claim == nil || !claim.Status.Frozen || claim.Status.Freeze == nil || len(claim.Spec.VirtualDisks) == 0 {
+		return ""
+	}
+
+	vm := claim.Spec.VirtualMachine.Name
+	disks := virtualDisksPhrase(claim.Spec.VirtualDisks)
+
+	if claim.Status.Freeze.Scope == coordinationv1alpha1.FreezeScopeVirtualDisks {
+		return fmt.Sprintf("Only the filesystems on the %s were frozen in the virtual machine %q while the snapshot was taken.", disks, vm)
+	}
+
+	all := fmt.Sprintf("All filesystems of the virtual machine %q were frozen while the snapshot was taken", vm)
+
+	switch claim.Status.Freeze.Reason {
+	case coordinationv1alpha1.FreezeScopeReasonFilesystemSpansOtherDisks:
+		return fmt.Sprintf("%s: a filesystem on the %s also uses other disks.", all, disks)
+	case coordinationv1alpha1.FreezeScopeReasonFilesystemNotFound:
+		return fmt.Sprintf("%s: no filesystem is mounted on the %s.", all, disks)
+	case coordinationv1alpha1.FreezeScopeReasonFilesystemDisksUnknown:
+		return all + ": the guest agent does not report which disks the filesystems use."
+	case coordinationv1alpha1.FreezeScopeReasonFilesystemsChanged:
+		return all + ": the filesystems of the virtual machine changed during the freeze. The snapshot is consistent, no action is needed."
+	default:
+		return all + "."
+	}
+}
+
+// virtualDisksPhrase returns a phrase describing a list of disks,
+// using the singular or plural form depending on how many there are.
+func virtualDisksPhrase(disks []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk) string {
+	names := make([]string, 0, len(disks))
+	for _, disk := range disks {
+		names = append(names, strconv.Quote(disk.Name))
+	}
+
+	if len(names) == 1 {
+		return "virtual disk " + names[0]
+	}
+
+	return "virtual disks " + strings.Join(names, ", ")
+}
+
+// ReadyReport returns the reason and message for the Ready condition of a snapshot.
+func ReadyReport(claim *coordinationv1alpha1.VirtualMachineAccessClaim) (reason, message string) {
+	freeze := FreezeMessage(claim)
+	unfreeze, notConfirmed := UnfreezeNotConfirmed(claim)
+
+	switch {
+	case freeze != "":
+		reason = v1alpha2.ReasonFilesystemFreezeScope
+	case notConfirmed:
+		reason = v1alpha2.ReasonFilesystemUnfreezeNotConfirmed
+	}
+
+	return reason, strings.TrimSpace(freeze + " " + unfreeze)
 }
 
 // GrantedCondition returns the reason and message of the Granted condition. The coordinator writes the

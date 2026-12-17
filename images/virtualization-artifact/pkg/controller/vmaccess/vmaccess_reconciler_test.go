@@ -69,17 +69,19 @@ type event struct {
 type freezeCall struct {
 	claimUID        types.UID
 	unfreezeTimeout time.Duration
+	virtualDisks    []string
 }
 
 var _ = Describe("Reconciler", func() {
 	var (
-		ctx         context.Context
-		now         time.Time
-		freezes     []freezeCall
-		unfreezes   []types.UID
-		freezeErr   error
-		unfreezeErr error
-		events      []event
+		ctx          context.Context
+		now          time.Time
+		freezes      []freezeCall
+		unfreezes    []types.UID
+		freezeErr    error
+		unfreezeErr  error
+		freezeResult *coordinationv1alpha1.FreezeResult
+		events       []event
 		// statusLags keeps fsFreezeStatus as it is after an unfreeze that went through, as a virt-handler that
 		// has not reported the unfreeze yet does.
 		statusLags bool
@@ -146,11 +148,16 @@ var _ = Describe("Reconciler", func() {
 		return newClaim(name, uid, now, coordinationv1alpha1.AccessModeSnapshot, coordinationv1alpha1.AccessModeFreeze)
 	}
 
-	newReconciler := func(c client.Client) *Reconciler {
+	newReconcilerReading := func(c client.Client, apiReader client.Reader) *Reconciler {
 		freezer := &internal.FreezerMock{
-			FreezeFunc: func(_ context.Context, _, _ string, claimUID types.UID, unfreezeTimeout time.Duration) error {
-				freezes = append(freezes, freezeCall{claimUID: claimUID, unfreezeTimeout: unfreezeTimeout})
-				return freezeErr
+			FreezeFunc: func(_ context.Context, _, _ string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error) {
+				freezes = append(freezes, freezeCall{claimUID: claimUID, unfreezeTimeout: unfreezeTimeout, virtualDisks: virtualDisks})
+
+				if freezeErr != nil {
+					return nil, freezeErr
+				}
+
+				return freezeResult, nil
 			},
 			UnfreezeFunc: func(ctx context.Context, namespace, name string, claimUID types.UID) error {
 				unfreezes = append(unfreezes, claimUID)
@@ -171,7 +178,7 @@ var _ = Describe("Reconciler", func() {
 			},
 		}
 
-		return NewReconciler(c,
+		return NewReconciler(c, apiReader,
 			internal.NewProtectionHandler(),
 			internal.NewLifecycleHandler(freezer, &eventrecord.EventRecorderLoggerMock{
 				EventFunc: func(object client.Object, _, reason, _ string) {
@@ -180,6 +187,10 @@ var _ = Describe("Reconciler", func() {
 			}, clock),
 			internal.NewCleanupHandler(),
 		)
+	}
+
+	newReconciler := func(c client.Client) *Reconciler {
+		return newReconcilerReading(c, c)
 	}
 
 	// reconcileVM runs the pass that writes the final status of a claim and the pass that then releases its
@@ -251,6 +262,7 @@ var _ = Describe("Reconciler", func() {
 		unfreezes = nil
 		freezeErr = nil
 		unfreezeErr = nil
+		freezeResult = &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualMachine}
 		events = nil
 		statusLags = false
 		unfreezeReported = false
@@ -296,6 +308,117 @@ var _ = Describe("Reconciler", func() {
 		Expect(unfreezes).To(Equal([]types.UID{"a-uid"}))
 		Expect(getLock(c)).To(BeNil())
 		Expect(got.Finalizers).NotTo(ContainElement(v1alpha2.FinalizerVMACCleanup))
+	})
+
+	Context("freezing the filesystems of a virtual disk", func() {
+		const diskName = "data"
+
+		newVD := func(uid types.UID) *v1alpha2.VirtualDisk {
+			return &v1alpha2.VirtualDisk{ObjectMeta: metav1.ObjectMeta{Name: diskName, Namespace: namespace, UID: uid}}
+		}
+		diskClaim := func() *coordinationv1alpha1.VirtualMachineAccessClaim {
+			claim := freezeClaim("a", "a-uid")
+			claim.Spec.VirtualDisks = []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{{Name: diskName, UID: "vd-uid"}}
+
+			return claim
+		}
+
+		It("freezes the filesystems of the disk and records which were frozen", func() {
+			c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM(), newKVVMI(true), newVD("vd-uid"), diskClaim())
+			Expect(err).NotTo(HaveOccurred())
+
+			freezeResult = &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualDisks}
+
+			reconcileVM(newReconciler(c))
+
+			got := getClaim(c, "a")
+			expectGranted(got, metav1.ConditionTrue, vmaccondition.Frozen)
+			Expect(got.Status.Freeze).To(Equal(freezeResult))
+			Expect(freezes).To(HaveLen(1))
+			Expect(freezes[0].virtualDisks).To(Equal([]string{diskName}))
+		})
+
+		It("records a freeze of all filesystems with its reason", func() {
+			c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM(), newKVVMI(true), newVD("vd-uid"), diskClaim())
+			Expect(err).NotTo(HaveOccurred())
+
+			freezeResult = &coordinationv1alpha1.FreezeResult{
+				Scope:  coordinationv1alpha1.FreezeScopeVirtualMachine,
+				Reason: coordinationv1alpha1.FreezeScopeReasonFilesystemSpansOtherDisks,
+			}
+
+			reconcileVM(newReconciler(c))
+
+			got := getClaim(c, "a")
+			Expect(got.Status.Phase).To(Equal(coordinationv1alpha1.AccessClaimPhaseGranted), "a freeze of all filesystems still grants the claim")
+			Expect(got.Status.Freeze).To(Equal(freezeResult))
+		})
+
+		It("asks again what was frozen when the guest is frozen before the result is recorded", func() {
+			c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM(), newKVVMI(true), newVD("vd-uid"), diskClaim())
+			Expect(err).NotTo(HaveOccurred())
+
+			r := newReconciler(c)
+
+			freezeErr = errors.New("the response was lost")
+
+			reconcileVM(r)
+			expectGranted(getClaim(c, "a"), metav1.ConditionFalse, vmaccondition.Freezing)
+
+			freezeErr = nil
+			freezeResult = &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualDisks}
+
+			updateKVVMI(c, func(vmi *virtv1.VirtualMachineInstance) { vmi.Status.FSFreezeStatus = "frozen" })
+			advance(internal.RequestResendInterval)
+			reconcileVM(r)
+
+			got := getClaim(c, "a")
+			expectGranted(got, metav1.ConditionTrue, vmaccondition.Frozen)
+			Expect(got.Status.Freeze).To(Equal(freezeResult))
+			Expect(freezes).To(HaveLen(2))
+		})
+
+		It("reads past the cache a virtual disk the cache does not have yet", func() {
+			c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM(), newKVVMI(true), diskClaim())
+			Expect(err).NotTo(HaveOccurred())
+
+			apiReader, err := testutil.NewFakeClientWithObjects(newVD("vd-uid"))
+			Expect(err).NotTo(HaveOccurred())
+
+			reconcileVM(newReconcilerReading(c, apiReader))
+
+			expectGranted(getClaim(c, "a"), metav1.ConditionTrue, vmaccondition.Frozen)
+			Expect(freezes).To(HaveLen(1))
+		})
+
+		It("reads past the cache a virtual disk the cache has as an earlier disk of the same name", func() {
+			c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM(), newKVVMI(true), newVD("earlier-uid"), diskClaim())
+			Expect(err).NotTo(HaveOccurred())
+
+			apiReader, err := testutil.NewFakeClientWithObjects(newVD("vd-uid"))
+			Expect(err).NotTo(HaveOccurred())
+
+			reconcileVM(newReconcilerReading(c, apiReader))
+
+			expectGranted(getClaim(c, "a"), metav1.ConditionTrue, vmaccondition.Frozen)
+		})
+
+		DescribeTable("denies the claim when its virtual disk is not the one it was made for",
+			func(objects ...client.Object) {
+				c, err := testutil.NewFakeClientWithObjects(append([]client.Object{newVM(), newKVVM(), newKVVMI(true), diskClaim()}, objects...)...)
+				Expect(err).NotTo(HaveOccurred())
+
+				reconcileVM(newReconciler(c))
+
+				got := getClaim(c, "a")
+				Expect(got.Status.Phase).To(Equal(coordinationv1alpha1.AccessClaimPhaseDenied))
+				expectGranted(got, metav1.ConditionFalse, vmaccondition.VirtualMachineStateChanged)
+				Expect(freezes).To(BeEmpty())
+				Expect(getLock(c)).To(BeNil())
+			},
+			Entry("recreated under the same name", newVD("other-uid")),
+			Entry("deleted"),
+		)
 	})
 
 	// fsFreezeStatus can read empty while the guest is frozen.
@@ -404,7 +527,7 @@ var _ = Describe("Reconciler", func() {
 		c, err := testutil.NewFakeClientWithObjects(newVM(), newKVVM())
 		Expect(err).NotTo(HaveOccurred())
 
-		first, second := state.New(c, key), state.New(c, key)
+		first, second := state.New(c, c, key), state.New(c, c, key)
 		Expect(first.Load(ctx)).To(Succeed())
 		Expect(second.Load(ctx)).To(Succeed())
 

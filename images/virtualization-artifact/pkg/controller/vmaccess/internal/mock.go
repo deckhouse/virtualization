@@ -5,6 +5,7 @@ package internal
 
 import (
 	"context"
+	coordinationv1alpha1 "github.com/deckhouse/virtualization/api/coordination/v1alpha1"
 	"k8s.io/apimachinery/pkg/types"
 	"sync"
 	"time"
@@ -20,7 +21,7 @@ var _ Freezer = &FreezerMock{}
 //
 //		// make and configure a mocked Freezer
 //		mockedFreezer := &FreezerMock{
-//			FreezeFunc: func(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration) error {
+//			FreezeFunc: func(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error) {
 //				panic("mock out the Freeze method")
 //			},
 //			UnfreezeFunc: func(ctx context.Context, namespace string, name string, claimUID types.UID) error {
@@ -34,7 +35,7 @@ var _ Freezer = &FreezerMock{}
 //	}
 type FreezerMock struct {
 	// FreezeFunc mocks the Freeze method.
-	FreezeFunc func(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration) error
+	FreezeFunc func(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error)
 
 	// UnfreezeFunc mocks the Unfreeze method.
 	UnfreezeFunc func(ctx context.Context, namespace string, name string, claimUID types.UID) error
@@ -53,6 +54,8 @@ type FreezerMock struct {
 			ClaimUID types.UID
 			// UnfreezeTimeout is the unfreezeTimeout argument value.
 			UnfreezeTimeout time.Duration
+			// VirtualDisks is the virtualDisks argument value.
+			VirtualDisks []string
 		}
 		// Unfreeze holds details about calls to the Unfreeze method.
 		Unfreeze []struct {
@@ -71,7 +74,7 @@ type FreezerMock struct {
 }
 
 // Freeze calls FreezeFunc.
-func (mock *FreezerMock) Freeze(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration) error {
+func (mock *FreezerMock) Freeze(ctx context.Context, namespace string, name string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error) {
 	if mock.FreezeFunc == nil {
 		panic("FreezerMock.FreezeFunc: method is nil but Freezer.Freeze was just called")
 	}
@@ -81,17 +84,19 @@ func (mock *FreezerMock) Freeze(ctx context.Context, namespace string, name stri
 		Name            string
 		ClaimUID        types.UID
 		UnfreezeTimeout time.Duration
+		VirtualDisks    []string
 	}{
 		Ctx:             ctx,
 		Namespace:       namespace,
 		Name:            name,
 		ClaimUID:        claimUID,
 		UnfreezeTimeout: unfreezeTimeout,
+		VirtualDisks:    virtualDisks,
 	}
 	mock.lockFreeze.Lock()
 	mock.calls.Freeze = append(mock.calls.Freeze, callInfo)
 	mock.lockFreeze.Unlock()
-	return mock.FreezeFunc(ctx, namespace, name, claimUID, unfreezeTimeout)
+	return mock.FreezeFunc(ctx, namespace, name, claimUID, unfreezeTimeout, virtualDisks)
 }
 
 // FreezeCalls gets all the calls that were made to Freeze.
@@ -104,6 +109,7 @@ func (mock *FreezerMock) FreezeCalls() []struct {
 	Name            string
 	ClaimUID        types.UID
 	UnfreezeTimeout time.Duration
+	VirtualDisks    []string
 } {
 	var calls []struct {
 		Ctx             context.Context
@@ -111,6 +117,7 @@ func (mock *FreezerMock) FreezeCalls() []struct {
 		Name            string
 		ClaimUID        types.UID
 		UnfreezeTimeout time.Duration
+		VirtualDisks    []string
 	}
 	mock.lockFreeze.RLock()
 	calls = mock.calls.Freeze

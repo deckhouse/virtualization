@@ -19,6 +19,7 @@ package internal
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	vsv1 "github.com/kubernetes-csi/external-snapshotter/client/v6/apis/volumesnapshot/v1"
 	. "github.com/onsi/ginkgo/v2"
@@ -454,6 +455,14 @@ var _ = Describe("LifeCycle handler", func() {
 				Expect(claim.Spec.VirtualMachine.Name).To(Equal(vm.Name))
 				Expect(claim.Spec.Access).To(Equal(access))
 				Expect(claim.Spec.FreezePolicy).To(Equal(policy))
+
+				if requiredConsistency {
+					Expect(claim.Spec.VirtualDisks).To(Equal([]coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{{Name: vd.Name, UID: vd.UID}}),
+						"a snapshot of a disk asks to freeze only the filesystems of the disk")
+				} else {
+					Expect(claim.Spec.VirtualDisks).To(BeEmpty())
+				}
+
 				Expect(claim.Spec.Timeout.Duration).To(Equal(accessclaim.Timeout))
 				Expect(metav1.IsControlledBy(claim, vdSnapshot)).To(BeTrue())
 
@@ -580,6 +589,42 @@ var _ = Describe("LifeCycle handler", func() {
 			Entry("a stopped virtual machine", false, types.UID(""), true),
 			Entry("a guest that was not frozen", false, types.UID("vmi-uid"), false),
 		)
+
+		It("tells which filesystems were frozen once ready, and keeps telling it", func() {
+			vdSnapshot.Status.Phase = v1alpha2.VirtualDiskSnapshotPhaseInProgress
+			claim := withClaim(coordinationv1alpha1.AccessClaimPhaseCompleted, vmaccondition.Released, "")
+			claim.Spec.Release = true
+			claim.Spec.VirtualDisks = []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{{Name: vd.Name, UID: vd.UID}}
+			claim.Status.Frozen = true
+			claim.Status.VirtualMachineInstanceUID = "vmi-uid"
+			claim.Status.Freeze = &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualDisks}
+
+			readyVolumeSnapshot()
+
+			var notices []string
+
+			h := newHandler(true)
+			h.recorder = &eventrecord.EventRecorderLoggerMock{
+				EventFunc: func(_ client.Object, eventtype, reason, _ string) {
+					if eventtype == corev1.EventTypeNormal {
+						notices = append(notices, reason)
+					}
+				},
+			}
+
+			want := fmt.Sprintf("Only the filesystems on the virtual disk %q were frozen in the virtual machine %q while the snapshot was taken.", vd.Name, vm.Name)
+
+			_, err := h.Handle(testContext(), vdSnapshot)
+			Expect(err).To(BeNil())
+			Expect(vdSnapshot.Status.Phase).To(Equal(v1alpha2.VirtualDiskSnapshotPhaseReady))
+			Expect(readyCondition().Message).To(Equal(want))
+			Expect(notices).To(Equal([]string{v1alpha2.ReasonFilesystemFreezeScope}))
+
+			_, err = h.Handle(testContext(), vdSnapshot)
+			Expect(err).To(BeNil())
+			Expect(readyCondition().Message).To(Equal(want))
+			Expect(notices).To(HaveLen(1))
+		})
 
 		DescribeTable("waits for the verdict only, whatever has happened to the disk since the capture",
 			func(changeDisk func()) {

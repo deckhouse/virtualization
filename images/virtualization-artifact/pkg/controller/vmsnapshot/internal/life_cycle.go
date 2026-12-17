@@ -463,7 +463,7 @@ func (h LifeCycleHandler) requestAccess(ctx context.Context, cb *conditions.Cond
 			return reconcile.Result{}, err
 		}
 
-		claim, err = accessclaim.Create(ctx, h.client, h.apiReader, vmSnapshot, vm, vmSnapshot.Spec.RequiredConsistency)
+		claim, err = accessclaim.Create(ctx, h.client, h.apiReader, vmSnapshot, vm, vmSnapshot.Spec.RequiredConsistency, nil)
 		if err != nil {
 			h.setPhaseConditionToFailed(cb, vmSnapshot, err)
 			return reconcile.Result{}, err

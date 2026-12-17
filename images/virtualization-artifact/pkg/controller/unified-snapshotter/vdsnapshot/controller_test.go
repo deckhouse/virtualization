@@ -37,6 +37,7 @@ import (
 	snapshotterv1alpha1 "github.com/deckhouse/state-snapshotter/api/v1alpha1"
 	foundationv1alpha1 "github.com/deckhouse/storage-foundation/api/v1alpha1"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/unified-snapshotter/internal/adapter"
+	"github.com/deckhouse/virtualization-controller/pkg/eventrecord"
 	coordinationv1alpha1 "github.com/deckhouse/virtualization/api/coordination/v1alpha1"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
@@ -593,5 +594,64 @@ func TestReconcile_UnsupportedDriverFailsTheSnapshot(t *testing.T) {
 
 	if d := got.Status.CaptureState.DomainSpecificController; d.Reason != reasonSnapshotsNotSupported || d.Message != message {
 		t.Fatalf("domain state = %+v", d)
+	}
+}
+
+// The core owns the Ready condition of a unified snapshot, so what the guest freeze covered goes into the
+// domain capture state.
+func TestReconcile_ReportsTheFreezeScope(t *testing.T) {
+	vds := &v1alpha2.VirtualDiskSnapshot{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "vds1", Namespace: testNamespace, UID: "vds-uid",
+			Annotations: map[string]string{v1alpha2.AnnUseUnifiedSnapshotter: ""},
+		},
+		Spec: v1alpha2.VirtualDiskSnapshotSpec{VirtualDiskName: "vd1", RequiredConsistency: true},
+		Status: v1alpha2.VirtualDiskSnapshotStatus{
+			Phase: v1alpha2.VirtualDiskSnapshotPhaseInProgress,
+			CaptureState: &v1alpha2.UnifiedSnapshotterCaptureState{
+				DomainSpecificController: &v1alpha2.UnifiedSnapshotterDomainCaptureState{
+					Phase: v1alpha2.UnifiedSnapshotterPhaseFinished,
+				},
+			},
+		},
+	}
+	claim := &coordinationv1alpha1.VirtualMachineAccessClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "vds-vds-uid", Namespace: testNamespace},
+		Spec: coordinationv1alpha1.VirtualMachineAccessClaimSpec{
+			VirtualMachine: coordinationv1alpha1.VirtualMachineAccessClaimTarget{Name: "vm1"},
+			VirtualDisks:   []coordinationv1alpha1.VirtualMachineAccessClaimVirtualDisk{{Name: "vd1", UID: "vd-uid"}},
+		},
+		Status: coordinationv1alpha1.VirtualMachineAccessClaimStatus{
+			Phase:     coordinationv1alpha1.AccessClaimPhaseCompleted,
+			GrantedAt: ptr.To(metav1.Now()),
+			Frozen:    true,
+			Freeze:    &coordinationv1alpha1.FreezeResult{Scope: coordinationv1alpha1.FreezeScopeVirtualDisks},
+		},
+	}
+	r := newTestReconciler(t, vds, claim)
+
+	var events []string
+
+	r.Recorder = &eventrecord.EventRecorderLoggerMock{
+		EventFunc: func(_ client.Object, _, reason, _ string) { events = append(events, reason) },
+	}
+
+	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: testNamespace, Name: "vds1"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	got := getVDS(t, r.Client)
+	if got.Status.Phase != v1alpha2.VirtualDiskSnapshotPhaseReady {
+		t.Fatalf("phase = %q, want Ready", got.Status.Phase)
+	}
+
+	d := got.Status.CaptureState.DomainSpecificController
+	if d.Phase != v1alpha2.UnifiedSnapshotterPhaseFinished || d.Reason != v1alpha2.ReasonFilesystemFreezeScope ||
+		!strings.Contains(d.Message, `Only the filesystems on the virtual disk "vd1" were frozen`) {
+		t.Fatalf("domain capture state = %+v", d)
+	}
+
+	if len(events) != 1 || events[0] != v1alpha2.ReasonFilesystemFreezeScope {
+		t.Fatalf("events = %v", events)
 	}
 }

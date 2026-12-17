@@ -68,6 +68,8 @@ type VirtualMachineAccessClaimList struct {
 // +kubebuilder:validation:XValidation:rule="has(self.freezePolicy) == self.access.exists(a, a == 'Freeze')",message="spec.freezePolicy must be set exactly when spec.access contains Freeze."
 // +kubebuilder:validation:XValidation:rule="has(self.freezePolicy) == has(oldSelf.freezePolicy)",message="spec.freezePolicy is immutable."
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.release) || !oldSelf.release || (has(self.release) && self.release)",message="spec.release cannot be unset."
+// +kubebuilder:validation:XValidation:rule="!has(self.virtualDisks) || self.access.exists(a, a == 'Freeze')",message="spec.virtualDisks may be set only when spec.access contains Freeze."
+// +kubebuilder:validation:XValidation:rule="has(self.virtualDisks) == has(oldSelf.virtualDisks)",message="spec.virtualDisks is immutable."
 
 // Requested access to the virtual machine. Cannot be changed after creation, except for `release`.
 type VirtualMachineAccessClaimSpec struct {
@@ -89,6 +91,14 @@ type VirtualMachineAccessClaimSpec struct {
 	// * `BestEffort`: the access is granted without the freeze, and the snapshot is not consistent.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.freezePolicy is immutable."
 	FreezePolicy *FreezePolicy `json:"freezePolicy,omitempty"`
+	// Virtual disks whose guest filesystems are frozen. Set only when access contains `Freeze`; empty means
+	// all filesystems of the virtual machine. All filesystems are still frozen when those of the disks cannot
+	// be frozen apart from the others, as `status.freeze` reports. Holds one disk at most.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.virtualDisks is immutable."
+	VirtualDisks []VirtualMachineAccessClaimVirtualDisk `json:"virtualDisks,omitempty"`
 	// Session deadline, counted from the moment access is granted. Past it the coordinator unfreezes the
 	// virtual machine and aborts the session. At most 30m, as it also bounds how long the guest may stay
 	// frozen without the coordinator. A session on a stopped virtual machine has no deadline.
@@ -108,6 +118,18 @@ type VirtualMachineAccessClaimTarget struct {
 	// +kubebuilder:validation:MinLength=1
 	Name string `json:"name"`
 	// UID of the virtual machine.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MinLength=1
+	UID types.UID `json:"uid"`
+}
+
+// Virtual disk in the namespace of the claim. The UID pins the claim to one incarnation of the disk, so a
+// disk recreated under the same name is never frozen through a claim made for its predecessor.
+type VirtualMachineAccessClaimVirtualDisk struct {
+	// Name of the virtual disk.
+	// +kubebuilder:validation:MinLength=1
+	Name string `json:"name"`
+	// UID of the virtual disk.
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MinLength=1
 	UID types.UID `json:"uid"`
@@ -139,6 +161,9 @@ type VirtualMachineAccessClaimStatus struct {
 	VirtualMachineInstanceUID types.UID `json:"virtualMachineInstanceUID,omitempty"`
 	// Whether the virtual machine filesystem was frozen for this session.
 	Frozen bool `json:"frozen,omitempty"`
+	// Filesystems the coordinator froze for this session.
+	// +optional
+	Freeze *FreezeResult `json:"freeze,omitempty"`
 	// Time the access was granted.
 	GrantedAt *metav1.Time `json:"grantedAt,omitempty"`
 	// Time the session ends unless released earlier. Not set for a session on a stopped virtual machine,
@@ -149,6 +174,41 @@ type VirtualMachineAccessClaimStatus struct {
 	// Resource generation last processed by the coordinator.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
+
+// Description of what was frozen: individual disk or all filesystems.
+type FreezeResult struct {
+	// Scope of the freeze.
+	Scope FreezeScope `json:"scope"`
+	// Why all filesystems were frozen although `spec.virtualDisks` is set.
+	// +optional
+	Reason FreezeScopeReason `json:"reason,omitempty"`
+}
+
+// Scope of a freeze:
+// * `VirtualDisks`: only the filesystems of the disks in `spec.virtualDisks`.
+// * `VirtualMachine`: all filesystems of the virtual machine.
+// +kubebuilder:validation:Enum={VirtualDisks,VirtualMachine}
+type FreezeScope string
+
+const (
+	FreezeScopeVirtualDisks   FreezeScope = "VirtualDisks"
+	FreezeScopeVirtualMachine FreezeScope = "VirtualMachine"
+)
+
+// Why a freeze of the filesystems of disks froze all filesystems:
+// * `FilesystemSpansOtherDisks`: a filesystem of the disks also uses other disks.
+// * `FilesystemNotFound`: no filesystem is mounted on the disks.
+// * `FilesystemDisksUnknown`: the guest agent does not report which disks the filesystems use.
+// * `FilesystemsChanged`: the filesystems of the guest changed during the freeze.
+// +kubebuilder:validation:Enum={FilesystemSpansOtherDisks,FilesystemNotFound,FilesystemDisksUnknown,FilesystemsChanged}
+type FreezeScopeReason string
+
+const (
+	FreezeScopeReasonFilesystemSpansOtherDisks FreezeScopeReason = "FilesystemSpansOtherDisks"
+	FreezeScopeReasonFilesystemNotFound        FreezeScopeReason = "FilesystemNotFound"
+	FreezeScopeReasonFilesystemDisksUnknown    FreezeScopeReason = "FilesystemDisksUnknown"
+	FreezeScopeReasonFilesystemsChanged        FreezeScopeReason = "FilesystemsChanged"
+)
 
 // Current phase of the claim:
 // * `Pending`: the coordinator is granting the access, for example waiting for the filesystem to freeze.

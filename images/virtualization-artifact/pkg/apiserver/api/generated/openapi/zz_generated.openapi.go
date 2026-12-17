@@ -52,6 +52,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachineCancelEvacuation":         schema_virtualization_api_subresources_v1alpha2_VirtualMachineCancelEvacuation(ref),
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachineConsole":                  schema_virtualization_api_subresources_v1alpha2_VirtualMachineConsole(ref),
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachineFreeze":                   schema_virtualization_api_subresources_v1alpha2_VirtualMachineFreeze(ref),
+		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachineFreezeResult":             schema_virtualization_api_subresources_v1alpha2_VirtualMachineFreezeResult(ref),
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachinePool":                     schema_virtualization_api_subresources_v1alpha2_VirtualMachinePool(ref),
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachinePoolScaleDownWith":        schema_virtualization_api_subresources_v1alpha2_VirtualMachinePoolScaleDownWith(ref),
 		"github.com/deckhouse/virtualization/api/subresources/v1alpha2.VirtualMachinePortForward":              schema_virtualization_api_subresources_v1alpha2_VirtualMachinePortForward(ref),
@@ -1121,12 +1122,56 @@ func schema_virtualization_api_subresources_v1alpha2_VirtualMachineFreeze(ref co
 							Format:      "",
 						},
 					},
+					"virtualDisks": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Names of the virtual disks whose guest filesystems are frozen. Empty means all filesystems. All filesystems are still frozen when those of the disks cannot be frozen apart from the others, as the response reports.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Default: "",
+										Type:    []string{"string"},
+										Format:  "",
+									},
+								},
+							},
+						},
+					},
 				},
 				Required: []string{"unfreezeTimeout"},
 			},
 		},
 		Dependencies: []string{
 			"k8s.io/apimachinery/pkg/apis/meta/v1.Duration"},
+	}
+}
+
+func schema_virtualization_api_subresources_v1alpha2_VirtualMachineFreezeResult(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Description: "VirtualMachineFreezeResult is the response to a successful freeze: which filesystems were frozen.",
+				Type:        []string{"object"},
+				Properties: map[string]spec.Schema{
+					"scope": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Scope of the freeze: `VirtualDisks` for only the filesystems of the requested disks, `VirtualMachine` for all filesystems.",
+							Default:     "",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"reason": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Why all filesystems were frozen although virtual disks were requested: `FilesystemSpansOtherDisks`, `FilesystemNotFound`, `FilesystemDisksUnknown` or `FilesystemsChanged`.",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+				},
+				Required: []string{"scope"},
+			},
+		},
 	}
 }
 

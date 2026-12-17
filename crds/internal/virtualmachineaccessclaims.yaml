@@ -129,6 +129,34 @@ spec:
                       rule: duration(self) > duration('0s') && duration(self) <= duration('30m')
                     - message: spec.timeout is immutable.
                       rule: self == oldSelf
+                virtualDisks:
+                  description: |-
+                    Virtual disks whose guest filesystems are frozen. Set only when access contains `Freeze`; empty means
+                    all filesystems of the virtual machine. All filesystems are still frozen when those of the disks cannot
+                    be frozen apart from the others, as `status.freeze` reports. Holds one disk at most.
+                  items:
+                    description: |-
+                      Virtual disk in the namespace of the claim. The UID pins the claim to one incarnation of the disk, so a
+                      disk recreated under the same name is never frozen through a claim made for its predecessor.
+                    properties:
+                      name:
+                        description: Name of the virtual disk.
+                        minLength: 1
+                        type: string
+                      uid:
+                        description: UID of the virtual disk.
+                        minLength: 1
+                        type: string
+                    required:
+                      - name
+                      - uid
+                    type: object
+                  maxItems: 1
+                  type: array
+                  x-kubernetes-list-type: atomic
+                  x-kubernetes-validations:
+                    - message: spec.virtualDisks is immutable.
+                      rule: self == oldSelf
                 virtualMachine:
                   description: |-
                     Virtual machine to access. The UID pins the claim to one incarnation of the virtual machine, so a
@@ -166,6 +194,12 @@ spec:
                   rule:
                     "!has(oldSelf.release) || !oldSelf.release || (has(self.release)
                     && self.release)"
+                - message:
+                    spec.virtualDisks may be set only when spec.access contains
+                    Freeze.
+                  rule: "!has(self.virtualDisks) || self.access.exists(a, a == 'Freeze')"
+                - message: spec.virtualDisks is immutable.
+                  rule: has(self.virtualDisks) == has(oldSelf.virtualDisks)
             status:
               properties:
                 conditions:
@@ -232,6 +266,28 @@ spec:
                     which ends when the machine starts.
                   format: date-time
                   type: string
+                freeze:
+                  description: Filesystems the coordinator froze for this session.
+                  properties:
+                    reason:
+                      description:
+                        Why all filesystems were frozen although `spec.virtualDisks`
+                        is set.
+                      enum:
+                        - FilesystemSpansOtherDisks
+                        - FilesystemNotFound
+                        - FilesystemDisksUnknown
+                        - FilesystemsChanged
+                      type: string
+                    scope:
+                      description: Scope of the freeze.
+                      enum:
+                        - VirtualDisks
+                        - VirtualMachine
+                      type: string
+                  required:
+                    - scope
+                  type: object
                 frozen:
                   description:
                     Whether the virtual machine filesystem was frozen for

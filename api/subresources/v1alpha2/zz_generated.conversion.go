@@ -663,6 +663,7 @@ func Convert_url_Values_To_v1alpha2_VirtualMachineConsole(in *url.Values, out *V
 func autoConvert_v1alpha2_VirtualMachineFreeze_To_subresources_VirtualMachineFreeze(in *VirtualMachineFreeze, out *subresources.VirtualMachineFreeze, s conversion.Scope) error {
 	out.UnfreezeTimeout = (*v1.Duration)(unsafe.Pointer(in.UnfreezeTimeout))
 	out.ClaimUID = in.ClaimUID
+	out.VirtualDisks = *(*[]string)(unsafe.Pointer(&in.VirtualDisks))
 	return nil
 }
 
@@ -674,6 +675,7 @@ func Convert_v1alpha2_VirtualMachineFreeze_To_subresources_VirtualMachineFreeze(
 func autoConvert_subresources_VirtualMachineFreeze_To_v1alpha2_VirtualMachineFreeze(in *subresources.VirtualMachineFreeze, out *VirtualMachineFreeze, s conversion.Scope) error {
 	out.UnfreezeTimeout = (*v1.Duration)(unsafe.Pointer(in.UnfreezeTimeout))
 	out.ClaimUID = in.ClaimUID
+	out.VirtualDisks = *(*[]string)(unsafe.Pointer(&in.VirtualDisks))
 	return nil
 }
 
@@ -696,6 +698,11 @@ func autoConvert_url_Values_To_v1alpha2_VirtualMachineFreeze(in *url.Values, out
 		}
 	} else {
 		out.ClaimUID = ""
+	}
+	if values, ok := map[string][]string(*in)["virtualDisks"]; ok && len(values) > 0 {
+		out.VirtualDisks = *(*[]string)(unsafe.Pointer(&values))
+	} else {
+		out.VirtualDisks = nil
 	}
 	return nil
 }

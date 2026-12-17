@@ -19,12 +19,14 @@ package blockdevice
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -95,6 +97,68 @@ var _ = Describe("VirtualDiskSnapshots", Label(label.SIGStorage, precheck.Preche
 
 		By("Ensuring the disk is attached to the VM")
 		expectDisksAttached(vmObs, vd)
+	})
+
+	It("freezes only the filesystem of the snapshotted disk", func() {
+		f := framework.NewFramework("virtual-disk-snapshots-freeze-disk")
+		f.Before()
+		DeferCleanup(f.After)
+
+		By("Environment preparation")
+
+		vdRoot := object.NewVDFromCVI("vd-root", f.Namespace().Name, object.PrecreatedCVICustomBIOS, vdbuilder.WithSize(ptr.To(resource.MustParse(vdCreationImageSize))), vdbuilder.WithStorageClass(defaultStorageClass()))
+		vdData := object.NewBlankVD("vd-data", f.Namespace().Name, defaultStorageClass(), ptr.To(resource.MustParse(vdCreationImageSize)))
+
+		vm := object.NewMinimalVM("vm-", f.Namespace().Name,
+			vmbuilder.WithName("vm-freeze-disk"),
+			vmbuilder.WithBlockDeviceRefs(
+				v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.VirtualDiskKind, Name: vdRoot.Name},
+				v1alpha2.BlockDeviceSpecRef{Kind: v1alpha2.VirtualDiskKind, Name: vdData.Name},
+			),
+		)
+
+		Expect(f.CreateWithDeferredDeletion(ctx, vdRoot, vdData, vm)).To(Succeed())
+
+		vmObs := vmobs.StartObserver(ctx, f, vm)
+		vmObs.Never(vmobs.BeFailed())
+		Expect(vmObs.WaitFor(vmobs.BeAgentReady(), framework.LongTimeout)).To(Succeed())
+
+		By("Mounting a filesystem on the data disk and writing to both filesystems in the background")
+		util.CreateBlockDeviceFilesystem(ctx, f, vm, v1alpha2.DiskDevice, vdData.Name, "ext4")
+		util.MountBlockDevice(ctx, f, vm, v1alpha2.DiskDevice, vdData.Name, freezeDataMountPoint)
+		startFreezeWriter(f, vm, freezeRootWriterLog)
+		startFreezeWriter(f, vm, freezeDataWriterLog)
+		startFreezeWriter(f, vm, freezeReferenceWriterLog)
+
+		By("Taking a snapshot of the data disk")
+
+		vdSnapshot := generateVDSnapshot("vdsnapshot-data", vdData)
+		Expect(f.CreateWithDeferredDeletion(ctx, vdSnapshot)).To(Succeed())
+		waitVDSnapshotsReady(ctx, f, framework.LongTimeout, vdSnapshot)
+		checkVdSnapshotConsistentlyAndReadyToUse(ctx, f, vdSnapshot)
+		checkFilesystemFrozeForSnapshot(ctx, f, vdSnapshot)
+		checkVMUnfrozen(vmObs)
+
+		By("Checking that only the filesystems of the data disk were frozen")
+		checkFreezeScopeVirtualDisks(ctx, f, vdSnapshot, vdData)
+
+		By("Checking that the data filesystem missed writes while the root filesystem did not")
+
+		counts := stopFreezeWriters(f, vm)
+		dataMissed := counts.reference - counts.data
+		rootMissed := counts.reference - counts.root
+
+		By(fmt.Sprintf("Lines written: %d on the reference tmpfs, %d on the root filesystem (%d missed), %d on the data filesystem (%d missed)",
+			counts.reference, counts.root, rootMissed, counts.data, dataMissed))
+
+		Expect(dataMissed).To(BeNumerically(">=", freezeMinMissedWrites),
+			"writes to the data filesystem should stop while the snapshot is taken: %d lines on the data filesystem, %d on the reference tmpfs", counts.data, counts.reference)
+		Expect(rootMissed).To(BeNumerically("<=", freezeMaxRootMissedWrites),
+			"writes to the root filesystem should go on while the data filesystem is frozen: %d lines on the root filesystem, %d on the reference tmpfs", counts.root, counts.reference)
+
+		out, err := f.SSHCommand(vm.Name, vm.Namespace, "cat "+freezeWriterErrors+" 2>/dev/null; true", framework.WithSSHUser("root"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(out)).To(BeEmpty(), "the background writes should not fail")
 	})
 
 	It("validates snapshots for a disk with no consumer", func() {
@@ -315,6 +379,94 @@ func checkFilesystemFrozeForSnapshot(ctx context.Context, f *framework.Framework
 	key := crclient.ObjectKey{Namespace: actual.Namespace, Name: "vds-" + string(actual.UID)}
 	Expect(f.GenericClient().Get(ctx, key, claim)).To(Succeed(), "the access claim of VirtualDiskSnapshot %s/%s must exist", actual.Namespace, actual.Name)
 	Expect(claim.Status.Frozen).To(BeTrue(), "the VM filesystem should be frozen while VirtualDiskSnapshot %s/%s is taken", actual.Namespace, actual.Name)
+}
+
+const (
+	freezeDataMountPoint = "/data"
+	freezeRootWriterLog  = "/freeze-writer.log"
+	freezeDataWriterLog  = freezeDataMountPoint + "/freeze-writer.log"
+	// freezeReferenceWriterLog is on /run, a tmpfs the guest never freezes, so it counts every write a
+	// writer could make.
+	freezeReferenceWriterLog = "/run/freeze-writer.log"
+	freezeWriterErrors       = "/run/freeze-writer.err"
+	freezeWriterPIDs         = "/run/freeze-writer.pids"
+	// freezeWriterPeriod is the sleep between the writes of a writer.
+	freezeWriterPeriod = 50 * time.Millisecond
+	// freezeMinMissedWrites is how many writes less than the reference the writer of a frozen filesystem has to
+	// show: 5 writer periods, a quarter of a second of freeze.
+	freezeMinMissedWrites = 5
+	// freezeMaxRootMissedWrites is how many writes less than the reference the writer of an unfrozen
+	// filesystem may show, as the writers start and stop a few milliseconds apart.
+	freezeMaxRootMissedWrites = 2
+)
+
+// startFreezeWriter appends a line to path every freezeWriterPeriod in the background and records its PID in
+// freezeWriterPIDs. A write to a frozen filesystem blocks until the thaw, so the file of a frozen filesystem
+// gets fewer lines than the file on the tmpfs. A failed write is recorded in freezeWriterErrors.
+func startFreezeWriter(f *framework.Framework, vm *v1alpha2.VirtualMachine, path string) {
+	GinkgoHelper()
+
+	// sleep takes seconds as a fractional number.
+	sleep := strconv.FormatFloat(freezeWriterPeriod.Seconds(), 'f', -1, 64)
+	loop := fmt.Sprintf(`while :; do echo . >> %[1]s || echo %[1]s >> %[2]s; sleep %[3]s; done`, path, freezeWriterErrors, sleep)
+	_, err := f.SSHCommand(vm.Name, vm.Namespace, fmt.Sprintf(`nohup sh -c "%s" >/dev/null 2>&1 </dev/null & echo $! >> %s`, loop, freezeWriterPIDs), framework.WithSSHUser("root"))
+	Expect(err).NotTo(HaveOccurred(), "failed to start the background writer of %s", path)
+}
+
+// freezeWriterCounts is how many lines the writers wrote to the root and the data filesystem and to the
+// reference tmpfs.
+type freezeWriterCounts struct {
+	root, data, reference int
+}
+
+// stopFreezeWriters stops all writers at once and returns how many lines each of them wrote.
+func stopFreezeWriters(f *framework.Framework, vm *v1alpha2.VirtualMachine) freezeWriterCounts {
+	GinkgoHelper()
+
+	cmd := fmt.Sprintf("kill $(cat %s); wc -l < %s; wc -l < %s; wc -l < %s",
+		freezeWriterPIDs, freezeRootWriterLog, freezeDataWriterLog, freezeReferenceWriterLog)
+	out, err := f.SSHCommand(vm.Name, vm.Namespace, cmd, framework.WithSSHUser("root"))
+	Expect(err).NotTo(HaveOccurred(), "failed to stop the background writers and count their lines")
+
+	fields := strings.Fields(out)
+	Expect(fields).To(HaveLen(3), "unexpected line counts of the background writers: %q", out)
+
+	var counts [3]int
+
+	for i, field := range fields {
+		n, err := strconv.Atoi(field)
+		Expect(err).NotTo(HaveOccurred(), "parse the line count %q", field)
+
+		counts[i] = n
+	}
+
+	return freezeWriterCounts{root: counts[0], data: counts[1], reference: counts[2]}
+}
+
+// checkFreezeScopeVirtualDisks checks that the snapshot's access claim froze only the filesystems of the disk,
+// and that the snapshot says the same.
+func checkFreezeScopeVirtualDisks(ctx context.Context, f *framework.Framework, vdSnapshot *v1alpha2.VirtualDiskSnapshot, vd *v1alpha2.VirtualDisk) {
+	GinkgoHelper()
+
+	actual := &v1alpha2.VirtualDiskSnapshot{}
+	Expect(f.GenericClient().Get(ctx, crclient.ObjectKeyFromObject(vdSnapshot), actual)).To(Succeed())
+
+	claim := &coordinationv1alpha1.VirtualMachineAccessClaim{}
+	key := crclient.ObjectKey{Namespace: actual.Namespace, Name: "vds-" + string(actual.UID)}
+	Expect(f.GenericClient().Get(ctx, key, claim)).To(Succeed())
+	Expect(claim.Status.Freeze).NotTo(BeNil(), "the access claim should record which filesystems were frozen")
+	Expect(claim.Status.Freeze.Scope).To(Equal(coordinationv1alpha1.FreezeScopeVirtualDisks),
+		"only the filesystems of the disk should be frozen, reason %q", claim.Status.Freeze.Reason)
+
+	var message string
+
+	if actual.Status.CaptureState != nil && actual.Status.CaptureState.DomainSpecificController != nil {
+		message = actual.Status.CaptureState.DomainSpecificController.Message
+	} else if ready := meta.FindStatusCondition(actual.Status.Conditions, vdscondition.VirtualDiskSnapshotReadyType.String()); ready != nil {
+		message = ready.Message
+	}
+
+	Expect(message).To(ContainSubstring(fmt.Sprintf("Only the filesystems on the virtual disk %q were frozen", vd.Name)))
 }
 
 // waitVDSnapshotsReady waits for every snapshot to reach the Ready phase via an

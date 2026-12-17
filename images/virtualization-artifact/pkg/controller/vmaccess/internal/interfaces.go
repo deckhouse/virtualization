@@ -21,12 +21,14 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
+
+	coordinationv1alpha1 "github.com/deckhouse/virtualization/api/coordination/v1alpha1"
 )
 
 //go:generate go tool moq -rm -out mock.go . Freezer
 
 // Freezer freezes and unfreezes the guest filesystem on behalf of a claim.
 type Freezer interface {
-	Freeze(ctx context.Context, namespace, name string, claimUID types.UID, unfreezeTimeout time.Duration) error
+	Freeze(ctx context.Context, namespace, name string, claimUID types.UID, unfreezeTimeout time.Duration, virtualDisks []string) (*coordinationv1alpha1.FreezeResult, error)
 	Unfreeze(ctx context.Context, namespace, name string, claimUID types.UID) error
 }

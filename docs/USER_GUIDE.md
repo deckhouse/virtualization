@@ -4162,6 +4162,24 @@ Data integrity is guaranteed when a snapshot is created in one of the following 
 
 If data consistency isn't required (for example, for test scenarios), set the [`.spec.requiredConsistency`](cr.html#virtualdisksnapshot-v1alpha2-spec-requiredconsistency) parameter of the snapshot to `false`. The snapshot is then created on a running VM without freezing the file system, including when the disk is attached to it.
 
+A snapshot of a disk attached to a running VM freezes only the file systems on that disk when the disk has mounted file systems and none of them also uses other disks. The other file systems of the guest OS stay writable while the snapshot is taken. In all other cases, all file systems of the VM are frozen:
+
+- the disk has no mounted file systems, for example a raw disk or a block device of a nested cluster;
+- a file system of the disk also uses other disks, for example a software RAID or LVM volume spread over several disks;
+- the guest agent doesn't report which disks the file systems use.
+
+Once the snapshot is `Ready`, an event with the `FilesystemFreezeScope` reason and the `.status.captureState.domainSpecificController.message` field of the snapshot tell whether only the file systems of the disk or all file systems of the VM were frozen, and why. The following command shows this message:
+
+```bash
+d8 k -n <NAMESPACE> get vdsnapshot <VD_SNAPSHOT_NAME> -o jsonpath='{.status.captureState.domainSpecificController.message}'
+```
+
+For a snapshot taken before the `state-snapshotter` module was enabled, the message is in the `Ready` condition of the snapshot.
+
+The freeze of only the file systems of a disk is supported and tested on Linux guests.
+
+A snapshot taken as part of a VM snapshot always freezes all file systems of the VM.
+
 A disk snapshot goes through the following phases:
 
 - `Pending`: Waiting for all dependent resources required to create the snapshot to become ready.

@@ -277,6 +277,11 @@ func (in *VirtualMachineFreeze) DeepCopyInto(out *VirtualMachineFreeze) {
 		*out = new(v1.Duration)
 		**out = **in
 	}
+	if in.VirtualDisks != nil {
+		in, out := &in.VirtualDisks, &out.VirtualDisks
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	return
 }
 

@@ -40,7 +40,7 @@ func (h *ProtectionHandler) Name() string {
 
 func (h *ProtectionHandler) Handle(_ context.Context, s *state.State) (reconcile.Result, error) {
 	for _, c := range s.Claims {
-		if c.Changed.DeletionTimestamp == nil && !isTerminal(c.Changed) {
+		if c.Changed.DeletionTimestamp == nil && !state.IsTerminal(c.Changed) {
 			controllerutil.AddFinalizer(c.Changed, v1alpha2.FinalizerVMACCleanup)
 		}
 	}
@@ -67,7 +67,7 @@ func (h *CleanupHandler) Handle(_ context.Context, s *state.State) (reconcile.Re
 			continue
 		}
 
-		if c.Changed.DeletionTimestamp != nil || isTerminal(c.Changed) {
+		if c.Changed.DeletionTimestamp != nil || state.IsTerminal(c.Changed) {
 			controllerutil.RemoveFinalizer(c.Changed, v1alpha2.FinalizerVMACCleanup)
 		}
 	}
