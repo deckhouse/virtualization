@@ -92,6 +92,7 @@ func NewController(
 	reconciler := NewReconciler(
 		mgr.GetClient(),
 		internal.NewPostponeHandlerPreFilter(postponeimporter.NewHandler[*v1alpha2.VirtualDisk](dvcrService, recorder)),
+		internal.NewAdoptPVCHandler(mgr.GetClient(), mgr.GetAPIReader()),
 		internal.NewInitHandler(),
 		internal.NewStorageClassReadyHandler(scService),
 		internal.NewDatasourceReadyHandler(recorder, blank, sources),

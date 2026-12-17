@@ -163,7 +163,8 @@ func (s DiskService) CleanUp(ctx context.Context, sup supplements.Generator) (re
 		return false, "", err
 	}
 
-	if pvc != nil {
+	// A claim that no longer names the owner in its owner references is not the disk's to delete.
+	if pvc != nil && isOwnedBy(pvc, sup.UID()) {
 		reason = CleanUpReasonForObject(CleanUpRolePersistentVolumeClaim, pvc)
 
 		err = s.protection.RemoveProtection(ctx, pvc)
@@ -351,4 +352,14 @@ func GetValidatedPVCSize(pvcSize *resource.Quantity, requiredSize resource.Quant
 	default:
 		return requiredSize, nil
 	}
+}
+
+func isOwnedBy(obj client.Object, uid types.UID) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == uid {
+			return true
+		}
+	}
+
+	return false
 }

@@ -22,8 +22,10 @@ import (
 	"reflect"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	intsvc "github.com/deckhouse/virtualization-controller/pkg/controller/vd/internal/service"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
@@ -41,10 +43,18 @@ func NewSpecChangesValidator(scService *intsvc.VirtualDiskStorageClassService) *
 }
 
 func (v *SpecChangesValidator) ValidateCreate(ctx context.Context, newVD *v1alpha2.VirtualDisk) (admission.Warnings, error) {
-	return nil, nil
+	return nil, validateAdoptPVC(newVD)
 }
 
 func (v *SpecChangesValidator) ValidateUpdate(ctx context.Context, oldVD, newVD *v1alpha2.VirtualDisk) (admission.Warnings, error) {
+	if oldVD.Annotations[annotations.AnnAdoptPVC] != newVD.Annotations[annotations.AnnAdoptPVC] {
+		return nil, errors.New("the adopt-pvc annotation cannot be changed after VirtualDisk creation")
+	}
+
+	if err := validateAdoptPVC(newVD); err != nil {
+		return nil, err
+	}
+
 	if oldVD.Generation == newVD.Generation {
 		return nil, nil
 	}
@@ -63,4 +73,21 @@ func (v *SpecChangesValidator) ValidateUpdate(ctx context.Context, oldVD, newVD 
 	}
 
 	return nil, nil
+}
+
+func validateAdoptPVC(vd *v1alpha2.VirtualDisk) error {
+	name, present := vd.Annotations[annotations.AnnAdoptPVC]
+	if !present {
+		return nil
+	}
+
+	if len(validation.IsDNS1123Subdomain(name)) != 0 || name == "" {
+		return errors.New("the adopt-pvc annotation must name a PersistentVolumeClaim in the same namespace")
+	}
+
+	if vd.Spec.DataSource != nil {
+		return errors.New("adopt-pvc requires a blank VirtualDisk without a data source")
+	}
+
+	return nil
 }

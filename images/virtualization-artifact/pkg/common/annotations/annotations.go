@@ -615,3 +615,6 @@ func MatchExpressions(labels map[string]string, expressions []metav1.LabelSelect
 func NodeMaintenanceMarkers() []string {
 	return []string{AnnNodeDraining, AnnNodeDrained, AnnNodeCordonedBy}
 }
+
+// AnnAdoptPVC requests transfer of an existing claim to a blank VirtualDisk.
+const AnnAdoptPVC = "virtualization.deckhouse.io/adopt-pvc"

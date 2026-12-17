@@ -123,6 +123,7 @@ rules:
   resources:
   - storageclasses
   - csidrivers
+  - volumeattachments
   verbs:
   - get
   - list

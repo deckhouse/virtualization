@@ -1,0 +1,47 @@
+{{- $kubeVersion := .Values.global.discovery.kubernetesVersion }}
+{{- $apiVersion := "" }}
+{{- if semverCompare ">=1.30.0" $kubeVersion }}
+{{- $apiVersion = "admissionregistration.k8s.io/v1" }}
+{{- else if semverCompare ">=1.28.0" $kubeVersion }}
+{{- $apiVersion = "admissionregistration.k8s.io/v1beta1" }}
+{{- end }}
+
+{{- if $apiVersion }}
+# Only the module controller may create a VirtualDisk that takes over an existing PersistentVolumeClaim.
+# Only CREATE: the annotation is immutable, and the controller updates such a disk afterwards.
+apiVersion: {{ $apiVersion }}
+kind: ValidatingAdmissionPolicy
+metadata:
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+  name: d8-virtualization-adopt-pvc-access-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["virtualization.deckhouse.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["virtualdisks"]
+  matchConditions:
+    - name: requests-adopt-pvc
+      expression: >
+        has(object.metadata.annotations) &&
+        "virtualization.deckhouse.io/adopt-pvc" in object.metadata.annotations
+  validations:
+    - expression: >
+        request.userInfo.username == "system:serviceaccount:d8-virtualization:virtualization-controller"
+      message: "The virtualization.deckhouse.io/adopt-pvc annotation can be set only by the virtualization controller."
+---
+apiVersion: {{ $apiVersion }}
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  {{- include "helm_lib_module_labels" (list .) | nindent 2 }}
+  name: d8-virtualization-adopt-pvc-access-policy-binding
+spec:
+  policyName: d8-virtualization-adopt-pvc-access-policy
+  validationActions:
+    - "Deny"
+  matchResources:
+    namespaceSelector: {}
+    objectSelector: {}
+{{- end }}
