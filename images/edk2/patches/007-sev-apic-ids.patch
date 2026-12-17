@@ -1,0 +1,29 @@
+--- a/UefiCpuPkg/Library/MpInitLib/X64/AmdSev.c
++++ b/UefiCpuPkg/Library/MpInitLib/X64/AmdSev.c
+@@ -279,6 +279,7 @@
+   EFI_HOB_GUID_TYPE              *GuidHob;
+   GHCB_APIC_IDS                  *GhcbApicIds;
+   volatile MP_CPU_EXCHANGE_INFO  *ExchangeInfo;
++  BOOLEAN                        FirstBoot;
+
+   ASSERT (CpuMpData->MpCpuExchangeInfo->BufferStart < 0x100000);
+
+@@ -293,7 +294,8 @@
+   ExchangeInfo->SevSnpKnownInitApicId = FALSE;
+
+   if (ProcessorNumber < 0) {
+-    if (CpuMpData->InitFlag == ApInitConfig) {
++    FirstBoot = (CpuMpData->InitFlag == ApInitConfig);
++    if (FirstBoot) {
+       //
+       // APs have not been started, so CpuCount is not "known" yet. Use the
+       // retrieved APIC IDs to start the APs and fill out the MpLib CPU
+@@ -322,7 +324,7 @@
+       if (Index != CpuMpData->BspNumber) {
+         CpuData = &CpuMpData->CpuData[Index];
+
+-        if (CpuMpData->InitFlag == ApInitConfig) {
++        if (FirstBoot) {
+           ApicId = GhcbApicIds->ApicIds[Index];
+
+           //

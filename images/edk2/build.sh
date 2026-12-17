@@ -64,6 +64,7 @@ parse_args() {
     done
 }
 
+set -e
 parse_args $@
 
 if [[ -z "$edk2Branch" ]]; then
@@ -98,7 +99,7 @@ echo_dbg() {
 }
 
 # compiler
-CC_FLAGS="-t GCC5"
+CC_FLAGS="-t GCC"
 CC_FLAGS="${CC_FLAGS} -b RELEASE"  # use "-b DEBUG" to build debug version
 
 CC_FLAGS="${CC_FLAGS} --cmd-len=65536"
@@ -130,7 +131,6 @@ OVMF_SB_FLAGS="${OVMF_SB_FLAGS} --pcd gUefiCpuPkgTokenSpaceGuid.PcdCpuSmmApSyncT
 # unset MAKEFLAGS
 echo "run source edksetup.sh"
 source ./edksetup.sh BaseTools
-source ./edksetup.sh
 
 build_iso() {
   dir="$1"
@@ -150,7 +150,7 @@ build_iso() {
 
   # create non-partitioned FAT image
   rm -f -- "$UEFI_SHELL_IMAGE"
-  mkdosfs -C "$UEFI_SHELL_IMAGE" -n UEFI_SHELL -- "$UEFI_SHELL_IMAGE_KB"
+  /usr/sbin/mkfs.fat -C "$UEFI_SHELL_IMAGE" -n UEFI_SHELL -- "$UEFI_SHELL_IMAGE_KB"
 
   # copy the shell binary into the FAT image
   export MTOOLS_SKIP_CHECK=1
@@ -222,10 +222,10 @@ no_enroll() {
   cp -p $FIRMWARE/OVMF.inteltdx.fd $FIRMWARE/OVMF.inteltdx.secboot.fd  
 }
 
-build_ovmf 2>&1 > /dev/null
-build_ovmf_secboot 2>&1 > /dev/null
-build_ovmf_amdsev 2>&1 > /dev/null
-build_shell 2>&1 > /dev/null
+build_ovmf
+build_ovmf_secboot
+build_ovmf_amdsev
+build_shell
 
 build_iso $FIRMWARE
 no_enroll

@@ -3,30 +3,6 @@
 {{- $version := get .Firmware $gitRepoName }}
 {{- $gitRepoUrl := "tianocore/edk2.git" }}
 
-{{- $name := print .ImageName "-dependencies" -}}
-{{- define "$name" -}}
-altPackages:
-- gcc gcc-c++
-- git
-- bash-completion
-- clang
-- ccache
-- make cmake
-- python3 python3-dev
-- python3-tools python3-module-setuptools
-- python3-module-pip
-- nasm acpica bison flex
-- dosfstools mtools genisoimage binutils-devel
-- xorriso libuuid-devel
-- qemu-kvm-core
-- iasl
-- python3-modules-sqlite3 python3-module-virt-firmware
-- libdwarf-devel
-- bc perl-PathTools perl-IPC-Cmd perl-JSON
-{{- end -}}
-
-{{ $builderDependencies := include "$name" . | fromYaml }}
-
 image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
 final: false
 from: {{ index $.Images "builder/src" }}
@@ -79,15 +55,19 @@ shell:
 
     git clone $(cat /run/secrets/SOURCE_REPO)/tianocore/edk2-platforms.git
 
+    git clone --depth=1 --branch {{ .Firmware.acpica }} "$(cat /run/secrets/SOURCE_REPO)/open-acpica/acpica.git" acpica
+
     cd {{ $gitRepoName }}-{{ $version }}
 
+    # OpenSSL uses pkcs11-provider for external shared-library tests only.
     if [[ "$(cat /run/secrets/SOURCE_REPO)" =~ "github.com" ]] ; then
       echo "Checkout submodules"
-      git submodule update --init --recursive --depth=1
+      git -c submodule.pkcs11-provider.update=none submodule update --init --recursive --depth=1
     else
       echo "Checkout submodules with URL rewrite"
       # mbed-tls rewrite is needed for submodules from ARMmbed renamed organization.
       git \
+        -c submodule.pkcs11-provider.update=none \
         -c url."$(cat /run/secrets/SOURCE_REPO)/mbed-tls/".insteadOf=https://github.com/ARMmbed/ \
         -c url."$(cat /run/secrets/SOURCE_REPO)/".insteadOf=https://github.com/  \
         -c url."$(cat /run/secrets/SOURCE_REPO)/".insteadOf=https://gitlab.com/  \
@@ -105,9 +85,7 @@ shell:
 
 image: {{ .ModuleNamePrefix }}{{ .ImageName }}
 final: false
-# An ALT builder of the container factory: the factory packages have neither iasl
-# nor virt-firmware, which enrolls the Secure Boot keys into the firmware vars.
-from: {{ index $.Images "builder/golang-alt-1.26" }}
+from: {{ index $.Images "builder/c" }}
 import:
 - image: {{ .ModuleNamePrefix }}{{ .ImageName }}-src-artifact
   add: /src
@@ -116,20 +94,19 @@ import:
   includePaths:
   - "{{ $gitRepoName }}-{{ $version }}"
   - edk2-platforms
+  - acpica
   - FIRMWARE
   - Logo.bmp
   - build.sh
 shell:
   beforeInstall:
-  {{- include "alt packages proxy" . | nindent 2 }}
-  - |
-    apt-get install -y \
-      {{ $builderDependencies.altPackages | join " " }}
-
-  {{- include "alt packages clean" . | nindent 2 }}
-
+  - pm install python nasm util-linux-devel dosfstools mtools xorriso bison flex m4 bc perl git make binutils coreutils gawk
   install:
   - |
+    # OVMF compiles RamDisk.asl with iasl, which is missing from this builder.
+    make -C /acpica/generate/unix iasl
+    install -m 0755 /acpica/generate/unix/bin/iasl /usr/bin/iasl
+
     cd /{{ $gitRepoName }}-{{ $version }}
 
     # Set env edk
@@ -137,10 +114,21 @@ shell:
     export PACKAGES_PATH=$(pwd)/BaseTools:/edk2-platforms
 
     echo "Building BaseTools..."
-    ln /usr/bin/python3 /usr/bin/python
-    make -C BaseTools -j$(nproc) 2>&1 > /dev/null
+    if ! command -v python >/dev/null; then ln -s "$(command -v python3)" /usr/bin/python; fi
+    # The bundled PCCTS uses pre-C23 function declarations. GCC 16 also flags
+    # the unused loop counter in BaseTools/Common/StringFuncs.c.
+    make -C BaseTools -j$(nproc) CC="gcc -std=gnu17 -Wno-error=unused-but-set-variable"
 
   setup:
+  # Use GCC 13 for firmware only. BaseTools uses the builder compiler.
+  {{- $gccVersion := "13.5.0" }}
+  - pm install gcc-devel@{{ $gccVersion }} -d /opt/gcc13
   - |
+    export PATH="/opt/gcc13/usr/bin:$PATH"
+    if [ "$(command -v gcc)" != /opt/gcc13/usr/bin/gcc ] || [ "$(gcc -dumpfullversion)" != "{{ $gccVersion }}" ]; then
+      echo "Expected GCC {{ $gccVersion }} at /opt/gcc13/usr/bin/gcc" >&2
+      exit 1
+    fi
+    gcc --version
     /build.sh --repo-name {{ $gitRepoName }} --branch {{ $version }}
 

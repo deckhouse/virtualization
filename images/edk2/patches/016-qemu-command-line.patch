@@ -1,0 +1,11 @@
+diff --git a/OvmfPkg/Library/X86QemuLoadImageLib/X86QemuLoadImageLib.c b/OvmfPkg/Library/X86QemuLoadImageLib/X86QemuLoadImageLib.c
+--- a/OvmfPkg/Library/X86QemuLoadImageLib/X86QemuLoadImageLib.c
++++ b/OvmfPkg/Library/X86QemuLoadImageLib/X86QemuLoadImageLib.c
+@@ -503,6 +503,7 @@
+   QemuFwCfgSelectItem (QemuFwCfgItemCommandLineSize);
+   CommandLineSize = (UINTN)QemuFwCfgRead32 ();
+
++  CommandLine = NULL;
+   if (CommandLineSize == 0) {
+     KernelLoadedImage->LoadOptionsSize = 0;
+   } else {

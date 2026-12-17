@@ -1,0 +1,10 @@
+diff --git a/UefiCpuPkg/Library/MpInitLib/PeiMpLib.c b/UefiCpuPkg/Library/MpInitLib/PeiMpLib.c
+--- a/UefiCpuPkg/Library/MpInitLib/PeiMpLib.c
++++ b/UefiCpuPkg/Library/MpInitLib/PeiMpLib.c
+@@ -84,4 +84,6 @@
+   CpuInfoInHob = (CPU_INFO_IN_HOB *)(UINTN)CpuMpData->CpuInfoInHob;
++  HobBase      = 0;
++  MpHandOff    = NULL;
+
+   for (Index = 0; Index < CpuMpData->CpuCount; Index++) {
+     if (Index % MaxCpusPerHob == 0) {

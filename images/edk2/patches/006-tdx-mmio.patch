@@ -1,0 +1,12 @@
+diff --git a/OvmfPkg/Library/CcExitLib/CcExitVeHandler.c b/OvmfPkg/Library/CcExitLib/CcExitVeHandler.c
+--- a/OvmfPkg/Library/CcExitLib/CcExitVeHandler.c
++++ b/OvmfPkg/Library/CcExitLib/CcExitVeHandler.c
+@@ -559,7 +559,7 @@
+
+     default:
+       DEBUG ((DEBUG_ERROR, "%a: Invalid MMIO opcode (%x)\n", __func__, OpCode));
+-      Status = EFI_UNSUPPORTED;
++      return EFI_UNSUPPORTED;
+   }
+
+   if (!EFI_ERROR (Status)) {

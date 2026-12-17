@@ -1,0 +1,11 @@
+--- a/MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressMediaSanitize.c
++++ b/MdeModulePkg/Bus/Pci/NvmExpressDxe/NvmExpressMediaSanitize.c
+@@ -369,7 +369,7 @@
+   // to the block size of the media.
+   //
+
+-  Status = EFI_SUCCESS;
++  Status = EFI_INVALID_PARAMETER;
+
+   //
+   // Per NIST 800-88r1, one or more pass of writes may be alteratively used.

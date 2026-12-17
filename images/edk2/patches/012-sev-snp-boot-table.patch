@@ -1,0 +1,12 @@
+diff --git a/OvmfPkg/AmdSevDxe/AmdSevDxe.c b/OvmfPkg/AmdSevDxe/AmdSevDxe.c
+--- a/OvmfPkg/AmdSevDxe/AmdSevDxe.c
++++ b/OvmfPkg/AmdSevDxe/AmdSevDxe.c
+@@ -315,7 +315,8 @@
+       "%a: AllocateConfidentialComputingBlob(): %r\n",
+       __func__,
+       Status
+       ));
+     ASSERT (FALSE);
+     CpuDeadLoop ();
++    return Status;
+   }

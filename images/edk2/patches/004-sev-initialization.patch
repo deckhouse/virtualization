@@ -1,0 +1,11 @@
+diff --git a/OvmfPkg/Library/BaseMemEncryptSevLib/X64/SnpPageStateChangeInternal.c b/OvmfPkg/Library/BaseMemEncryptSevLib/X64/SnpPageStateChangeInternal.c
+--- a/OvmfPkg/Library/BaseMemEncryptSevLib/X64/SnpPageStateChangeInternal.c
++++ b/OvmfPkg/Library/BaseMemEncryptSevLib/X64/SnpPageStateChangeInternal.c
+@@ -36,4 +36,6 @@
+     case SevSnpPagePrivate: Cmd = SNP_PAGE_STATE_PRIVATE;
+       break;
+-    default: ASSERT (0);
++    default:
++      SnpPageStateFailureTerminate ();
++      return 0;
+   }

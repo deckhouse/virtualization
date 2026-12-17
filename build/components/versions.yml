@@ -2,7 +2,8 @@ firmware:
   qemu: v10.2.4
   libvirt: v12.9.0
   spice-server: v0.15.2
-  edk2: stable202411
+  edk2: stable202611
+  acpica: "20260930"
 core:
   kubevirt: v1.9.1-v12n.3
   distribution: v3.1.1-v12n.9
