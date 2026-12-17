@@ -1,5 +1,28 @@
 # Changelog v1.13
 
+## v1.13.2
+
+### core
+
+- **chore** (default): Fixed vulnerabilities:
+- CVE-2026-116591
+- CVE-2026-97044
+- CVE-2026-97047
+- CVE-2026-97048
+- CVE-2026-97049
+- CVE-2026-97053 (!962)
+- **fix** (low): Fix the controller test for the current KubeVirt API. (!994)
+
+### observability
+
+- **fix** (default): Temporarily disable the alert for deprecated VirtualMachineIPAddress resources. (!975)
+
+### vm
+
+- **feature** (default): On Deckhouse Platform 1.78 and later, the `descheduler` module now rebalances virtual machines between nodes by the actual CPU usage from Prometheus. Virtual machines are moved from nodes whose CPU usage exceeds the cluster average by more than 5 percentage points, at most two from one node at a time. On earlier versions of the platform, the fixed CPU thresholds of 50% and 80% remain. (!951)
+- **fix** (default): Running virtual machines can transfer their current Main network address to SDN while configuration changes are pending. (!952)
+- **fix** (default): Running virtual machines can transfer their current Main network address to SDN while configuration changes are pending. (!972)
+
 ## v1.13.1
 
 ### core

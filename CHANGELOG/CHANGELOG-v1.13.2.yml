@@ -1,0 +1,18 @@
+core:
+  fixes:
+    - summary: Fix the controller test for the current KubeVirt API.
+      pull_request: "!994"
+observability:
+  fixes:
+    - summary: Temporarily disable the alert for deprecated VirtualMachineIPAddress resources.
+      pull_request: "!975"
+vm:
+  features:
+    - summary: On Deckhouse Platform 1.78 and later, the `descheduler` module now rebalances virtual machines between nodes by the actual CPU usage from Prometheus. Virtual machines are moved from nodes whose CPU usage exceeds the cluster average by more than 5 percentage points, at most two from one node at a time. On earlier versions of the platform, the fixed CPU thresholds of 50% and 80% remain.
+      pull_request: "!951"
+  fixes:
+    - summary: Running virtual machines can transfer their current Main network address to SDN while configuration changes are pending.
+      pull_request: "!972"
+    - summary: Running virtual machines can transfer their current Main network address to SDN while configuration changes are pending.
+      pull_request: "!952"
+
