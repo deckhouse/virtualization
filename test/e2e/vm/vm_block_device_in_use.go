@@ -443,12 +443,24 @@ var _ = Describe("VirtualMachineBlockDeviceInUse", Label(label.SIGCompute, prech
 		Expect(f.CreateWithDeferredDeletion(ctx, vmbda)).To(Succeed())
 		Expect(vmbdaObs.WaitFor(vmbdaobs.BeAttached(), framework.LongTimeout)).To(Succeed())
 
+		previousVMI, err := util.GetInternalVirtualMachineInstance(ctx, waiter)
+		Expect(err).NotTo(HaveOccurred(), "get the attachment VMI before restart")
+		Expect(previousVMI).NotTo(BeNil(), "the attachment VMI must exist before restart")
+
 		By("Restarting the attachment VM and adding the disk to the spec of the other one meanwhile")
 		util.RebootVirtualMachineByVMOP(f, waiter)
 		setDisks(owner, ownerRoot.Name, shared.Name, disk.Name)
 
+		By("Waiting for the new attachment VMI to run")
+		eventually.UntilAssertion(func(g Gomega) {
+			vmi, err := util.GetInternalVirtualMachineInstance(ctx, waiter)
+			g.Expect(err).NotTo(HaveOccurred(), "get the attachment VMI after restart")
+			g.Expect(vmi).NotTo(BeNil(), "the attachment VMI must exist after restart")
+			g.Expect(vmi.UID).NotTo(Equal(previousVMI.UID), "the restart must replace the attachment VMI")
+			g.Expect(vmi.Status.Phase).To(Equal(virtv1.Running), "the new attachment VMI must be running")
+		}, framework.LongTimeout)
+
 		By("Checking the disk ends up with exactly one of them once the restart is over")
-		Expect(waiterObs.WaitFor(vmobs.BeRunning(), framework.LongTimeout)).To(Succeed())
 		eventually.UntilAssertion(func(g Gomega) {
 			g.Expect(holders(disk)).To(Equal(1))
 		}, framework.LongTimeout, eventually.WithPolling(hotplugPolling))
