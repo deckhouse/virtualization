@@ -1,3 +1,40 @@
+- version: v1.13.2
+  date: "2026-12-17"
+  highlights:
+    - en: Running virtual machines (VMs) with pending configuration changes switch to the [IPAddress](/modules/sdn/cr.html#ipaddress) resources of the `sdn` module without waiting for a restart and keep their addresses. The release also temporarily disables the `D8VirtualizationDeprecatedVMIPExists` alert and patches vulnerabilities.
+      ru: "Работающие виртуальные машины (ВМ) с неприменёнными изменениями конфигурации переходят на ресурсы [IPAddress](/modules/sdn/cr.html#ipaddress) модуля `sdn`, не дожидаясь перезапуска, и сохраняют адреса. В релизе также временно отключён алерт `D8VirtualizationDeprecatedVMIPExists` и устранены уязвимости."
+  features:
+    virtual-machines:
+      - en: On Deckhouse Platform 1.78 and later, the `descheduler` module now rebalances virtual machines between nodes by the actual CPU usage from Prometheus. Virtual machines are moved from nodes whose CPU usage exceeds the cluster average by more than 5 percentage points, at most two from one node at a time. On earlier versions of the platform, the fixed CPU thresholds of 50% and 80% remain.
+        ru: "В Deckhouse Platform 1.78 и новее модуль `descheduler` теперь перераспределяет ВМ между узлами по фактической загрузке CPU из Prometheus. ВМ переносятся с узлов, где загрузка CPU выше средней по кластеру больше чем на 5 процентных пунктов, не больше двух с одного узла за раз. В более ранних версиях платформы остаются фиксированные пороги загрузки CPU 50% и 80%."
+  fixes:
+    network:
+      - en: Running virtual machines with pending configuration changes switch to the [IPAddress](/modules/sdn/cr.html#ipaddress) resources of the `sdn` module without waiting for a restart and keep their addresses.
+        ru: "Работающие ВМ с неприменёнными изменениями конфигурации переходят на ресурсы [IPAddress](/modules/sdn/cr.html#ipaddress) модуля `sdn`, не дожидаясь перезапуска, и сохраняют адреса."
+    observability:
+      - en: "The `D8VirtualizationDeprecatedVMIPExists` alert is temporarily disabled: it could not be cleared while the `cloud-provider-dvp` module creates [VirtualMachineIPAddress](/modules/virtualization/cr.html#virtualmachineipaddress) resources. The `d8_virtualization_deprecated_vmip_count` metric still shows the number of these resources in the cluster."
+        ru: "Алерт `D8VirtualizationDeprecatedVMIPExists` временно отключён: его нельзя было погасить, пока модуль `cloud-provider-dvp` создаёт ресурсы [VirtualMachineIPAddress](/modules/virtualization/cr.html#virtualmachineipaddress). Число таких ресурсов в кластере по-прежнему показывает метрика `d8_virtualization_deprecated_vmip_count`."
+  security:
+    module:
+      - en: |-
+          Fixed vulnerabilities:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
+        ru: |-
+          Исправлены уязвимости:
+            - CVE-2026-97044
+            - CVE-2026-97047
+            - CVE-2026-97048
+            - CVE-2026-97049
+            - CVE-2026-97053
+            - CVE-2026-116591
+  upgrade:
+    - en: During the upgrade to this version, running virtual machines will be automatically migrated to update their firmware version.
+      ru: В процессе обновления до этой версии работающие виртуальные машины будут автоматически мигрированы для обновления версии прошивки.
 - version: v1.13.1
   date: "2026-12-07"
   highlights:
