@@ -1,2 +1,2 @@
-# Fully qualified CI image references pinned to a source commit tag and image digest.
-ci/fuzz-go: registry.flant.com/deckhouse/ssdlc/ci-images/fuzz-go:34fdc16d905326c2fd7097363059baa398c9a1c0@sha256:7c3516181ce28e3cc413d3b260fb5d812680c44c7da9f11c88b3966fe76fece0
+# Fully qualified CI image references pinned to a release tag and image digest.
+ci/fuzz-go: registry.flant.com/deckhouse/ssdlc/ci-images/fuzz-go:v28@sha256:419f86747c5b90d4fad0b6fa19f4b5e0dc31d41d41491113594082261ab8f296
