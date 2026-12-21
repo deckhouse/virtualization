@@ -36,8 +36,11 @@ import (
 const (
 	firmwareHandler = "FirmwareHandler"
 
-	// virtControllerRequeueInterval is an interval for checking virt-controller readiness.
-	virtControllerRequeueInterval = 60 * time.Second
+	// readinessRequeueInterval is how long a handler waits before rechecking virt-controller and virt-handler readiness.
+	readinessRequeueInterval = 60 * time.Second
+
+	// migrationTargetRequeueInterval is how long a handler waits before rechecking whether a node is available for migration.
+	migrationTargetRequeueInterval = 60 * time.Second
 )
 
 type firmwareMigration interface {
@@ -49,6 +52,7 @@ func NewFirmwareHandler(client client.Client, migration firmwareMigration, firmw
 		client:                client,
 		oneShotMigration:      migration,
 		virtController:        NewVirtControllerReadiness(client, firmwareImage, namespace, virtControllerName),
+		virtHandler:           NewVirtHandlerReadiness(client, namespace),
 		firmwareImage:         firmwareImage,
 		disableFirmwareUpdate: disableFirmwareUpdate,
 	}
@@ -58,6 +62,7 @@ type FirmwareHandler struct {
 	client                client.Client
 	oneShotMigration      firmwareMigration
 	virtController        virtControllerReadiness
+	virtHandler           virtHandlerReadiness
 	firmwareImage         string
 	disableFirmwareUpdate bool
 }
@@ -83,14 +88,21 @@ func (h *FirmwareHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachin
 		return reconcile.Result{}, err
 	} else if !ready {
 		log.Debug("Wait for virt-controller to be ready")
-		return reconcile.Result{RequeueAfter: virtControllerRequeueInterval}, nil
+		return reconcile.Result{RequeueAfter: readinessRequeueInterval}, nil
+	}
+
+	if ready, err := h.virtHandler.IsUpToDate(ctx); err != nil {
+		return reconcile.Result{}, err
+	} else if !ready {
+		log.Debug("Wait for virt-handler to be ready")
+		return reconcile.Result{RequeueAfter: readinessRequeueInterval}, nil
 	}
 
 	if blocked, err := h.isFirmwareUpdateMigrationBlocked(ctx, vm); err != nil {
 		return reconcile.Result{}, err
 	} else if blocked {
 		log.Debug("Wait for a node to migrate the virtual machine to")
-		return reconcile.Result{RequeueAfter: virtControllerRequeueInterval}, nil
+		return reconcile.Result{RequeueAfter: migrationTargetRequeueInterval}, nil
 	}
 
 	migrate, err := h.oneShotMigration.OnceMigrate(ctx, vm, annotations.AnnVMOPWorkloadUpdateImage, h.firmwareImage)
