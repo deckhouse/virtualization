@@ -1,5 +1,5 @@
 - version: v1.13.2
-  date: "2026-12-17"
+  date: "2026-12-21"
   highlights:
     - en: Running virtual machines (VMs) with pending configuration changes switch to the [IPAddress](/modules/sdn/cr.html#ipaddress) resources of the `sdn` module without waiting for a restart and keep their addresses. The release also temporarily disables the `D8VirtualizationDeprecatedVMIPExists` alert and patches vulnerabilities.
       ru: "Работающие виртуальные машины (ВМ) с неприменёнными изменениями конфигурации переходят на ресурсы [IPAddress](/modules/sdn/cr.html#ipaddress) модуля `sdn`, не дожидаясь перезапуска, и сохраняют адреса. В релизе также временно отключён алерт `D8VirtualizationDeprecatedVMIPExists` и устранены уязвимости."
