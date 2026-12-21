@@ -87,6 +87,8 @@ type Plan struct {
 	// Autoscaled reports a change made by the autoscaler alone: such a change never asks for a
 	// restart, and its failures count towards one budget whatever the value is.
 	Autoscaled bool
+	// DeferredCPU records a shortage on this launcher pod, not a failed migration.
+	DeferredCPU *corev1.PodCondition
 	// Mark is the value the KVVMI annotation must hold.
 	Mark string
 	// RecordMark reports that the KVVMI holds another mark. Nothing is recorded while a migration is
@@ -174,6 +176,17 @@ func Evaluate(in Input) Plan {
 		plan.Phase = PhaseDue
 	}
 
+	if plan.Autoscaled && plan.Phase == PhaseDue && in.Pod != nil {
+		pending, _ := conditions.GetPodCondition(corev1.PodResizePending, in.Pod.Status.Conditions)
+		cpu, _ := conditions.GetKVVMICondition(virtv1.VirtualMachineInstanceVCPUChange, in.KVVMI.Status.Conditions)
+
+		memory, _ := conditions.GetKVVMICondition(virtv1.VirtualMachineInstanceMemoryChange, in.KVVMI.Status.Conditions)
+		if pending.Status == corev1.ConditionTrue && pending.Reason == corev1.PodReasonDeferred &&
+			cpu.Status == corev1.ConditionTrue && memory.Status != corev1.ConditionTrue {
+			plan.DeferredCPU = &pending
+		}
+	}
+
 	return plan
 }
 
@@ -251,9 +264,8 @@ func settle(plan Plan, completedAt, now time.Time) Plan {
 	return plan
 }
 
-// Key identifies the CPU and memory configuration the KVVMI asks the runtime to apply. It is read
-// from the KVVMI rather than the VirtualMachine spec: "Auto" there stands for a different core
-// fraction at every autoscaler step, while the KVVMI holds the percentage itself.
+// Key identifies the requested CPU and memory configuration. The KVVMI holds the
+// effective percentage even when the VM spec contains an automatic mode.
 func Key(kvvmi *virtv1.VirtualMachineInstance) string {
 	var memory string
 	if m := kvvmi.Spec.Domain.Memory; m != nil && m.Guest != nil {
@@ -264,10 +276,10 @@ func Key(kvvmi *virtv1.VirtualMachineInstance) string {
 		vcpus(kvvmi.Spec.Domain.CPU), kvvmi.GetAnnotations()[kvbuilder.CPUResourcesRequestsFractionAnnotation], memory)
 }
 
-// Autoscaled reports whether the pending change comes from the autoscaler alone: the core fraction
-// is "Auto" and the number of vCPUs and the guest memory are already applied.
+// Autoscaled reports whether the share is automatic and the requested vCPU count
+// and guest memory are already applied.
 func Autoscaled(vm *v1alpha2.VirtualMachine, kvvmi *virtv1.VirtualMachineInstance) bool {
-	if vm == nil || vm.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if vm == nil || !v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		return false
 	}
 

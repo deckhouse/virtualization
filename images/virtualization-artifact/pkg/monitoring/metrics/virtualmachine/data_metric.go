@@ -97,7 +97,7 @@ func newDataMetric(vm *v1alpha2.VirtualMachine) *dataMetric {
 	// would report as 0. Report the value the autoscaler drives
 	// (status.recommendedResources.cpu.coreFraction) as the effective configured fraction instead.
 	specCoreFraction := vm.Spec.CPU.CoreFraction
-	if specCoreFraction == v1alpha2.CoreFractionAuto {
+	if v1alpha2.IsAutoCoreFraction(specCoreFraction) {
 		specCoreFraction = sizingpolicy.RecommendedCoreFraction(vm)
 	}
 

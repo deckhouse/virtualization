@@ -108,10 +108,8 @@ func collectCoreRanges(vmClass *v1alpha2.VirtualMachineClass) []CoreRange {
 }
 
 func validateCoreFraction(vm *v1alpha2.VirtualMachine, sp *v1alpha2.SizingPolicy) error {
-	// "Auto" hands the coreFraction to the autoscaler. The applied value is derived from
-	// this policy at reconcile time (out of the fractions it allows, 100% aside — that one
-	// would make the pod Guaranteed), so there is nothing to validate against the policy here.
-	if vm.Spec.CPU.CoreFraction == v1alpha2.CoreFractionAuto {
+	// Automatic modes use the endpoints of the manual list.
+	if v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		return nil
 	}
 

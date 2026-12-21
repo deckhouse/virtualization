@@ -169,7 +169,7 @@ var _ = Describe("AutoCoreFractionHandler", func() {
 	}
 
 	It("seeds the step closest to 10% and creates the VPA on first sight", func() {
-		// Policy steps [25,50,75,99]; 25 is the closest to the 10% seed target.
+		// The range starts above the 10% seed target.
 		fakeClient, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAuto, ""), newClass())
 		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("25%"))
 
@@ -177,11 +177,46 @@ var _ = Describe("AutoCoreFractionHandler", func() {
 		Expect(ok).To(BeTrue())
 	})
 
+	DescribeTable("keeps a running VM share until a recommendation arrives", func(mode string) {
+		vm := newVM(mode, "")
+		vm.Status.Phase = v1alpha2.MachineRunning
+		vm.Status.Resources.CPU = v1alpha2.CPUStatus{Cores: 4, CoreFraction: "30%"}
+		_, changed := handle(gate(true), newRecorder(), vm, classWith(20, 80))
+		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("30%"))
+	},
+		Entry("Auto", v1alpha2.CoreFractionAuto),
+		Entry("Performance", v1alpha2.CoreFractionAutoPerformance),
+		Entry("Economy", v1alpha2.CoreFractionAutoEconomy),
+	)
+
+	It("keeps the previous share across profile switches without a load estimate", func() {
+		vm := newVM(v1alpha2.CoreFractionAuto, "35%")
+		existing := &vpav1.VerticalPodAutoscaler{ObjectMeta: metav1.ObjectMeta{Name: vpaName, Namespace: namespace, UID: "original"}}
+
+		for _, mode := range []string{v1alpha2.CoreFractionAutoPerformance, v1alpha2.CoreFractionAutoEconomy, v1alpha2.CoreFractionAuto} {
+			vm.Spec.CPU.CoreFraction = mode
+			fakeClient, changed := handle(gate(true), newRecorder(), vm, classWith(10, 50), existing)
+			Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("35%"))
+			expectCondition(changed, metav1.ConditionTrue, vmcondition.ReasonWaitingForRecommendation)
+
+			current, found := getVPA(fakeClient)
+			Expect(found).To(BeTrue())
+			Expect(current.UID).To(Equal(existing.UID))
+
+			vm = changed
+		}
+	})
+
+	It("bounds an old recommendation before new VPA data arrives", func() {
+		_, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAutoPerformance, "60%"), classWith(10, 50))
+		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("50%"))
+	})
+
 	It("scales up when the current request is below the lower bound", func() {
 		rec := newRecorder()
-		// current 10% -> 400m < 1000 lower; target 1400m -> raw 35% -> policy 50%.
-		_, changed := handle(gate(true), rec, newVM(v1alpha2.CoreFractionAuto, "10%"), newClass(), newVPA(1400, 1000, 2000))
-		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("50%"))
+		// current 10% -> 400m < 1000 lower; target 1400m -> raw 35% inside the range.
+		_, changed := handle(gate(true), rec, newVM(v1alpha2.CoreFractionAuto, "10%"), classWith(10, 50), newVPA(1400, 1000, 2000))
+		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("35%"))
 		Expect(rec.EventfCalls()).To(HaveLen(1))
 	})
 
@@ -199,14 +234,14 @@ var _ = Describe("AutoCoreFractionHandler", func() {
 
 		// VPA carries no recommender status; the override annotation on the internal VM
 		// alone drives it.
-		// current 10% -> 400m < 1000 lower; target 1400m -> raw 35% -> policy 50%.
+		// current 10% -> 400m < 1000 lower; target 1400m -> raw 35% inside the range.
 		vpa := &vpav1.VerticalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{Name: vpaName, Namespace: namespace},
 		}
 		kvvm := newEmptyKVVM(vmName, namespace)
 		kvvm.Annotations = map[string]string{annotations.AnnRecommendationOverride: string(override)}
-		_, changed := handle(gate(true), rec, newVM(v1alpha2.CoreFractionAuto, "10%"), newClass(), vpa, kvvm)
-		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("50%"))
+		_, changed := handle(gate(true), rec, newVM(v1alpha2.CoreFractionAuto, "10%"), classWith(10, 50), vpa, kvvm)
+		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("35%"))
 		Expect(rec.EventfCalls()).To(HaveLen(1))
 	})
 
@@ -243,7 +278,7 @@ var _ = Describe("AutoCoreFractionHandler", func() {
 		foreign := newVPA(1400, 1000, 2000)
 		foreign.Name = vmName
 
-		_, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAuto, "10%"), newClass(), foreign)
+		_, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAuto, "10%"), classWith(10, 50), foreign)
 		Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("10%"))
 
 		fakeClient, changed := handle(gate(true), newRecorder(), newVM("50%", "75%"), newClass(), foreign)
@@ -329,7 +364,7 @@ var _ = Describe("AutoCoreFractionHandler", func() {
 		It("keeps the core fraction when the sizing policy was narrowed under the VM", func() {
 			// The webhook rejects "Auto" against such a policy, but the class can be narrowed
 			// afterwards — the VM sorts it out for itself instead of blocking the class.
-			fakeClient, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAuto, "50%"), classWith(50, 100), newVPA(2000, 1600, 2400))
+			fakeClient, changed := handle(gate(true), newRecorder(), newVM(v1alpha2.CoreFractionAuto, "50%"), classWith(50), newVPA(2000, 1600, 2400))
 
 			Expect(sizingpolicy.RecommendedCoreFraction(changed)).To(Equal("50%"))
 

@@ -41,9 +41,8 @@ import (
 type hotplugState struct {
 	cpu    bool
 	memory bool
-	// autoscaled marks a change made by the autoscaler alone: it never asks for a restart. The
-	// user sees only "Auto" in the spec, so the messages name the core fraction the autoscaler
-	// selected and the one the virtual machine runs with, when it is known.
+	// Automatic changes never request a restart. The spec contains a mode, so report
+	// both the selected percentage and the current one when known.
 	autoscaled bool
 	selected   string
 	running    string
@@ -178,6 +177,10 @@ func (h *SyncKvvmHandler) observeHotplug(ctx context.Context, s state.VirtualMac
 	}
 
 	h.describeHotplugMigrationPlan(st, vm, refusal)
+
+	if plan.DeferredCPU != nil && !h.isVMNonMigratable(vm) && h.featureGate.Enabled(featuregates.HotplugCPUWithLiveMigration) {
+		st.message = "The node lacks enough CPU. It can apply the change when CPU becomes available. Before live migration, the platform waits for current CPU metrics to confirm sustained usage above the reservation."
+	}
 
 	return st, nil
 }

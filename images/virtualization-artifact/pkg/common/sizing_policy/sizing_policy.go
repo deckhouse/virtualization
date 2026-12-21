@@ -48,17 +48,8 @@ const (
 // whole autoscaling range must live in a single class — Burstable, i.e. below 100%.
 const MaxAutoCoreFraction = 99
 
-// SeedAutoCoreFractionTarget is the coreFraction the autoscaler aims for before the
-// recommender has any data. It is deliberately low: a fresh VM is assumed idle, and
-// climbing up on demand is cheaper than holding requests nobody uses.
+// SeedAutoCoreFractionTarget is the starting share for a VM with no CPU history.
 const SeedAutoCoreFractionTarget = 10
-
-// DefaultAutoCoreFractionSteps is the grid the autoscaler walks when the sizing policy
-// puts no constraint on coreFraction. Without it the autoscaler would be free to pick
-// any percentage in [1,99] and would nudge the VM on every single-percent drift; the
-// grid is coarse enough to keep changes rare and fine enough to follow the load. It
-// tops out at MaxAutoCoreFraction rather than 100% for the QoS reason above.
-var DefaultAutoCoreFractionSteps = []v1alpha2.CoreFractionValue{5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, MaxAutoCoreFraction}
 
 // MatchSizingPolicy returns the sizing policy whose cores range contains the given
 // number of cores, or nil if the class has none or no range matches. The returned
@@ -98,32 +89,6 @@ func NeededCoreFraction(cores int, targetMilliCPU int64) int {
 	return clamp(fraction, MinCoreFraction, MaxAutoCoreFraction)
 }
 
-// QuantizeCoreFractionUp snaps raw up to the smallest allowed coreFraction that is
-// greater than or equal to it. When raw exceeds every allowed value, the largest
-// allowed value is returned. With no allowed values the input is returned unchanged;
-// callers get their steps from AutoCoreFractions, which never returns an empty grid.
-func QuantizeCoreFractionUp(raw int, allowed []v1alpha2.CoreFractionValue) int {
-	if len(allowed) == 0 {
-		return raw
-	}
-
-	sorted := make([]int, len(allowed))
-	for i, a := range allowed {
-		sorted[i] = int(a)
-	}
-
-	slices.Sort(sorted)
-
-	for _, v := range sorted {
-		if v >= raw {
-			return v
-		}
-	}
-
-	// raw is above every allowed value: fall back to the largest.
-	return sorted[len(sorted)-1]
-}
-
 // MaxAllowedCoreFraction returns the largest coreFraction percentage allowed by
 // the sizing policy matching cores, or MaxCoreFraction (100) when there is no
 // matching policy or it lists no fractions.
@@ -143,99 +108,60 @@ func MaxAllowedCoreFraction(class *v1alpha2.VirtualMachineClass, cores int) int 
 	return max
 }
 
-// MinAutoCoreFractionSteps is the number of steps autoscaling needs to make sense: with
-// a single step the value can never change, so "Auto" would be an elaborate way of
-// writing that one percentage.
+// MinAutoCoreFractionSteps requires room for at least one change in the automatic range.
 const MinAutoCoreFractionSteps = 2
 
-// AutoCoreFractions returns the coreFraction steps the autoscaler may quantize to for
-// a VM with the given cores, in ascending order. See AutoCoreFractionSteps for how the
-// steps are derived from the sizing policy.
-func AutoCoreFractions(class *v1alpha2.VirtualMachineClass, cores int) []v1alpha2.CoreFractionValue {
-	return AutoCoreFractionSteps(MatchSizingPolicy(class, cores))
-}
-
-// AutoCoreFractionSteps returns the coreFraction steps of a single sizing policy, in
-// ascending order: its own steps without 100%. 100% is dropped rather than lowered to 99%:
-// requests would equal limits, making the pod Guaranteed and breaking in-place resize
-// (see MaxAutoCoreFraction), and silently turning an allowed 100% into a 99% the policy
-// never listed would be a value the administrator did not permit. A policy with no
-// coreFractions (or no policy at all) puts no constraint on the fraction, so the
-// autoscaler walks DefaultAutoCoreFractionSteps instead of the whole [1,99] range.
-//
-// The result may hold fewer than MinAutoCoreFractionSteps steps — such a policy cannot
-// autoscale at all, and both webhooks reject "Auto" against it (see
-// CanAutoscaleCoreFraction).
-func AutoCoreFractionSteps(sp *v1alpha2.SizingPolicy) []v1alpha2.CoreFractionValue {
+// AutoCoreFractionRange uses the endpoints of the manual list. A lower
+// bound above the ceiling means the class permits only 100%.
+func AutoCoreFractionRange(sp *v1alpha2.SizingPolicy) (int, int) {
 	if sp == nil || len(sp.CoreFractions) == 0 {
-		return slices.Clone(DefaultAutoCoreFractionSteps)
+		return MinCoreFraction, MaxAutoCoreFraction
 	}
 
-	seen := make(map[int]struct{}, len(sp.CoreFractions))
-
-	steps := make([]v1alpha2.CoreFractionValue, 0, len(sp.CoreFractions))
-	for _, f := range sp.CoreFractions {
-		v := int(f)
-		if v >= MaxCoreFraction {
-			continue
-		}
-
-		if _, ok := seen[v]; ok {
-			continue
-		}
-
-		seen[v] = struct{}{}
-		steps = append(steps, v1alpha2.CoreFractionValue(v))
-	}
-
-	slices.SortFunc(steps, func(a, b v1alpha2.CoreFractionValue) int { return int(a) - int(b) })
-
-	return steps
+	return int(slices.Min(sp.CoreFractions)), min(int(slices.Max(sp.CoreFractions)), MaxAutoCoreFraction)
 }
 
-// CanAutoscaleCoreFraction reports whether a sizing policy leaves the autoscaler room to
-// move: at least MinAutoCoreFractionSteps steps below 100%. A policy listing a single
-// fraction — or a single one plus the dropped 100% — pins the VM to that value, so
-// "Auto" is rejected for it instead of quietly behaving like a fixed percentage.
 func CanAutoscaleCoreFraction(sp *v1alpha2.SizingPolicy) bool {
-	return len(AutoCoreFractionSteps(sp)) >= MinAutoCoreFractionSteps
+	lo, hi := AutoCoreFractionRange(sp)
+	return hi-lo+1 >= MinAutoCoreFractionSteps
 }
 
-// SeedAutoCoreFraction returns the coreFraction the autoscaler seeds a VM with before
-// the recommender has data: the step closest to SeedAutoCoreFractionTarget (10%), ties
-// going to the lower one. A VM with no recommendation yet is assumed idle, so it starts
-// small and climbs once the recommender has something to say. Steps come from
-// AutoCoreFractions, so an unconstrained VM seeds at exactly 10%. A policy that leaves no
-// step at all cannot be used with "Auto" (the webhooks reject it); should such a VM exist
-// anyway — the class was edited under it — the seed falls back to the 10% target.
+// BoundAutoCoreFraction preserves the current value when autoscaling is unavailable.
+func BoundAutoCoreFraction(sp *v1alpha2.SizingPolicy, value int) int {
+	lo, hi := AutoCoreFractionRange(sp)
+	if lo >= hi {
+		return value
+	}
+
+	return clamp(value, lo, hi)
+}
+
 func SeedAutoCoreFraction(class *v1alpha2.VirtualMachineClass, cores int) int {
-	steps := AutoCoreFractions(class, cores)
-	if len(steps) == 0 {
-		return SeedAutoCoreFractionTarget
-	}
-
-	seed := int(steps[0])
-	for _, s := range steps[1:] {
-		if abs(int(s)-SeedAutoCoreFractionTarget) < abs(seed-SeedAutoCoreFractionTarget) {
-			seed = int(s)
-		}
-	}
-
-	return seed
+	return BoundAutoCoreFraction(MatchSizingPolicy(class, cores), SeedAutoCoreFractionTarget)
 }
 
-// EffectiveCoreFraction resolves the coreFraction to apply to a VM. When
-// spec.cpu.coreFraction is a plain percentage it is returned as is. When it is
-// "Auto", the value driven by the autoscaler
-// (status.recommendedResources.cpu.coreFraction) is used; until the autoscaler has set
-// it, the fallback is the autoscaling seed. The result is always a "N%" string.
+// EffectiveCoreFraction returns the explicit share or the recommendation for any automatic mode.
+// Before the first recommendation, a running or migrating VM with the same core count
+// keeps its usable share within class bounds. Other VMs start with the class-bounded seed.
 func EffectiveCoreFraction(vm *v1alpha2.VirtualMachine, class *v1alpha2.VirtualMachineClass) string {
-	if vm.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if !v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		return vm.Spec.CPU.CoreFraction
 	}
 
 	if recommended := RecommendedCoreFraction(vm); recommended != "" {
 		return recommended
+	}
+
+	// Enabling automation on a running VM must not resize it just because
+	// the first recommendation has not arrived yet.
+	cpu := vm.Status.Resources.CPU
+	running := vm.Status.Phase == v1alpha2.MachineRunning || vm.Status.Phase == v1alpha2.MachineMigrating
+
+	if running && cpu.Cores == vm.Spec.CPU.Cores {
+		share, err := ParsePercent(cpu.CoreFraction)
+		if err == nil && share >= MinCoreFraction && share <= MaxAutoCoreFraction {
+			return fmt.Sprintf("%d%%", BoundAutoCoreFraction(MatchSizingPolicy(class, cpu.Cores), share))
+		}
 	}
 
 	return fmt.Sprintf("%d%%", SeedAutoCoreFraction(class, vm.Spec.CPU.Cores))
@@ -252,9 +178,8 @@ func RecommendedCoreFraction(vm *v1alpha2.VirtualMachine) string {
 	return vm.Status.RecommendedResources.CPU.CoreFraction
 }
 
-// SetRecommendedCoreFraction publishes the coreFraction the autoscaler asks for. An empty
-// value drops the whole recommendedResources section, so a VM that left "Auto" carries no
-// stale recommendation.
+// SetRecommendedCoreFraction publishes the recommended CPU share. An empty share clears
+// the recommendation when the VM leaves automatic mode.
 func SetRecommendedCoreFraction(vm *v1alpha2.VirtualMachine, coreFraction string) {
 	if coreFraction == "" {
 		vm.Status.RecommendedResources = nil
@@ -271,14 +196,6 @@ func SetRecommendedCoreFraction(vm *v1alpha2.VirtualMachine, coreFraction string
 // ParsePercent parses a "N%" string into its integer percentage.
 func ParsePercent(s string) (int, error) {
 	return strconv.Atoi(strings.TrimSuffix(s, "%"))
-}
-
-func abs(v int) int {
-	if v < 0 {
-		return -v
-	}
-
-	return v
 }
 
 func clamp(v, lo, hi int) int {

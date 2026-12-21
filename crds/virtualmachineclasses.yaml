@@ -256,7 +256,10 @@ spec:
                       The cores.min - cores.max ranges for different elements of the list must not overlap.
                     properties:
                       coreFractions:
-                        description: Allowed values of the `coreFraction` parameter.
+                        description: |-
+                          Allowed percentages for manual selection. Automatic modes use all whole
+                          percentages between the minimum and maximum, up to 99%. Without a list
+                          the range is 1% to 99%. Automatic modes require at least two percentages in the range.
                         items:
                           maximum: 100
                           minimum: 1
@@ -312,7 +315,7 @@ spec:
                         description: |-
                           A default `CoreFraction` value for a `VirtualMachine` if it is not provided:
                           a percentage from 1 to 100, or the string `Auto` to hand the core fraction over
-                          to the Vertical VirtualMachine Autoscaler (EE). `Auto` is never an allowed value
+                          to DP (EE). `Auto` is never an allowed value
                           of `coreFractions` — it is a mode, not a share of a CPU core.
                         example: 50
                         maxLength: 4
@@ -800,9 +803,10 @@ spec:
                       The cores.min - cores.max ranges for different elements of the list must not overlap.
                     properties:
                       coreFractions:
-                        description:
-                          Allowed values of the `coreFraction` parameter
-                          in percentages (e.g., "5%", "10%", "25%", "50%", "100%").
+                        description: |-
+                          Allowed percentages for manual selection. Automatic modes use all whole
+                          percentages between the minimum and maximum, up to 99%. Without a list
+                          the range is 1% to 99%. Automatic modes require at least two percentages in the range.
                         items:
                           description:
                             CoreFractionValue represents CPU core fraction
@@ -858,7 +862,7 @@ spec:
                         description: |-
                           A default `CoreFraction` value for a `VirtualMachine` if it is not provided:
                           a percentage (e.g., "10%"), or `Auto` to hand the core fraction over to the
-                          Vertical VirtualMachine Autoscaler (EE). `Auto` is never an allowed value of
+                          platform (EE). `Auto` is never an allowed value of
                           `coreFractions` — it is a mode, not a share of a CPU core.
                         pattern: ^(Auto|(100|[1-9][0-9]?)%)$
                         type: string

@@ -345,7 +345,7 @@ func schema_virtualization_api_core_v1alpha3_SizingPolicy(ref common.ReferenceCa
 					},
 					"coreFractions": {
 						SchemaProps: spec.SchemaProps{
-							Description: "Allowed values of the `coreFraction` parameter in percentages (e.g., \"5%\", \"10%\", \"25%\", \"50%\", \"100%\").",
+							Description: "Allowed percentages for manual selection. Automatic modes use all whole percentages between the minimum and maximum, up to 99%. Without a list the range is 1% to 99%. Automatic modes require at least two percentages in the range.",
 							Type:        []string{"array"},
 							Items: &spec.SchemaOrArray{
 								Schema: &spec.Schema{
@@ -360,7 +360,7 @@ func schema_virtualization_api_core_v1alpha3_SizingPolicy(ref common.ReferenceCa
 					},
 					"defaultCoreFraction": {
 						SchemaProps: spec.SchemaProps{
-							Description: "A default `CoreFraction` value for a `VirtualMachine` if it is not provided: a percentage (e.g., \"10%\"), or `Auto` to hand the core fraction over to the Vertical VirtualMachine Autoscaler (EE). `Auto` is never an allowed value of `coreFractions` — it is a mode, not a share of a CPU core.",
+							Description: "A default `CoreFraction` value for a `VirtualMachine` if it is not provided: a percentage (e.g., \"10%\"), or `Auto` to hand the core fraction over to the platform (EE). `Auto` is never an allowed value of `coreFractions` — it is a mode, not a share of a CPU core.",
 							Type:        []string{"string"},
 							Format:      "",
 						},

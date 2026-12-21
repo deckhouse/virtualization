@@ -95,7 +95,7 @@ func (v *DefaultCoreFractionValidator) validateAuto(oldVMClass, newVMClass *v1al
 	}
 
 	if !v.featureGate.Enabled(featuregates.VerticalVirtualMachineAutoscaler) {
-		return fmt.Errorf("VirtualMachineClass %q: the automatic default core fraction (spec.sizingPolicies[%d].defaultCoreFraction: %q) is unavailable: vertical VirtualMachine autoscaling is disabled; it requires the vertical-pod-autoscaler module to be enabled and a supported module edition",
+		return fmt.Errorf("VirtualMachineClass %q: the automatic default core fraction (spec.sizingPolicies[%d].defaultCoreFraction: %q) is unavailable: automatic CPU share selection is disabled in this cluster or unavailable in this edition",
 			newVMClass.Name, policyIndex, v1alpha2.CoreFractionAuto)
 	}
 
@@ -104,16 +104,12 @@ func (v *DefaultCoreFractionValidator) validateAuto(oldVMClass, newVMClass *v1al
 			newVMClass.Name, policyIndex, v1alpha2.CoreFractionAuto)
 	}
 
-	// Autoscaling only picks core fractions this policy allows, and 100% is never picked
-	// automatically: requests would equal limits and the virtual machine could no longer be
-	// resized without a reboot. A policy left with a single usable value would therefore pin
-	// every VM of this class to it, which is what an explicit percentage is for.
 	if !sizingpolicy.CanAutoscaleCoreFraction(policy) {
-		steps := sizingpolicy.AutoCoreFractionSteps(policy)
+		lo, hi := sizingpolicy.AutoCoreFractionRange(policy)
 
 		allowed := "no core fraction below 100%"
-		if len(steps) > 0 {
-			allowed = fmt.Sprintf("a single core fraction below 100%% (%s)", strings.Join(sizingpolicy.FormatCoreFractionValues(steps), ", "))
+		if lo == hi {
+			allowed = fmt.Sprintf("a single core fraction below 100%% (%d%%)", lo)
 		}
 
 		return fmt.Errorf("VirtualMachineClass %q: the automatic default core fraction (spec.sizingPolicies[%d].defaultCoreFraction: %q) needs at least %d core fractions to choose from, but the policy leaves %s; list more core fractions (spec.sizingPolicies[%d].coreFractions) or set an explicit default",

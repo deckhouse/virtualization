@@ -24,7 +24,9 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/component-base/featuregate"
 	virtv1 "kubevirt.io/api/core/v1"
@@ -33,6 +35,7 @@ import (
 
 	"github.com/deckhouse/virtualization-controller/pkg/common/kvvm"
 	"github.com/deckhouse/virtualization-controller/pkg/common/object"
+	commonvm "github.com/deckhouse/virtualization-controller/pkg/common/vm"
 	commonvmop "github.com/deckhouse/virtualization-controller/pkg/common/vmop"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/conditions"
 	"github.com/deckhouse/virtualization-controller/pkg/controller/indexer"
@@ -59,8 +62,10 @@ const inplaceResizeConditionTimeout = 30 * time.Second
 // another operation on the virtual machine holds it back.
 const hotplugMigrationRetryInterval = 30 * time.Second
 
-func NewHotplugHandler(client client.Client, migration HotplugMigration, inplaceResize *inplaceresize.Service, featureGate featuregate.FeatureGate, recorder eventrecord.EventRecorderLogger) *HotplugHandler {
+func NewHotplugHandler(client client.Client, apiReader client.Reader, migration HotplugMigration, inplaceResize *inplaceresize.Service, featureGate featuregate.FeatureGate, recorder eventrecord.EventRecorderLogger) *HotplugHandler {
 	return &HotplugHandler{
+		apiReader:            apiReader,
+		now:                  time.Now,
 		client:               client,
 		migration:            migration,
 		inplaceResize:        inplaceResize,
@@ -72,6 +77,8 @@ func NewHotplugHandler(client client.Client, migration HotplugMigration, inplace
 }
 
 type HotplugHandler struct {
+	apiReader     client.Reader
+	now           func() time.Time
 	client        client.Client
 	migration     HotplugMigration
 	inplaceResize *inplaceresize.Service
@@ -91,6 +98,7 @@ type inplaceResizeWait struct {
 	configKey     string
 	since         time.Time
 	fallbackNoted bool
+	checked       time.Time
 }
 
 func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine) (reconcile.Result, error) {
@@ -144,9 +152,13 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 		}
 	}
 
-	if !h.inplaceResize.InProgress(kvvmi) {
+	switch {
+	case plan.DeferredCPU != nil:
+		// The node has already reported the shortage. Do not start a second
+		// timeout while the runtime is still updating the resize condition.
+	case !h.inplaceResize.InProgress(kvvmi):
 		h.forgetInplaceResizeWait(vm)
-	} else {
+	default:
 		completed := h.inplaceResize.IsCompleted(kvvmi)
 
 		possible, err := h.inplaceResize.IsPossible(ctx, kvvmi)
@@ -246,6 +258,12 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 		return reconcile.Result{}, nil
 	}
 
+	if plan.DeferredCPU != nil {
+		if after := h.waitForDemand(ctx, vm, pod, plan.DeferredCPU.LastTransitionTime.Time); after > 0 {
+			return reconcile.Result{RequeueAfter: after}, nil
+		}
+	}
+
 	migrate, err := h.migration.Migrate(ctx, vm, hotplugmigration.Annotation, plan.Key)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -258,6 +276,106 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 	log.Info("The virtual machine was triggered to migrate by the hotplug resources handler.")
 
 	return reconcile.Result{}, nil
+}
+
+// A recommendation can outlive a burst. Only count consecutive observations above
+// the CPU reservation the node actually applied, not the pending Pod request.
+func (h *HotplugHandler) waitForDemand(ctx context.Context, vm *v1alpha2.VirtualMachine, pod *corev1.Pod, deferredAt time.Time) time.Duration {
+	const interval = 15 * time.Second
+
+	window := 2 * time.Minute
+
+	switch vm.Spec.CPU.CoreFraction {
+	case v1alpha2.CoreFractionAutoPerformance:
+		window = 90 * time.Second
+	case v1alpha2.CoreFractionAutoEconomy:
+		window = 5 * time.Minute
+	}
+
+	key := object.NamespacedName(vm)
+	now := h.now()
+	id := fmt.Sprintf("%s/%s/%d", pod.UID, vm.Spec.CPU.CoreFraction, deferredAt.UnixNano())
+
+	h.mu.Lock()
+	wait := h.inplaceResizeWaits[key]
+	h.mu.Unlock()
+
+	if wait.configKey != id || now.Sub(wait.checked) > hotplugMigrationRetryInterval+interval {
+		wait = inplaceResizeWait{configKey: id}
+	}
+
+	if next := wait.checked.Add(interval).Sub(now); next > 0 {
+		return next
+	}
+
+	wait.checked = now
+	sample := h.demandSample(ctx, pod, now)
+	requeue := interval
+
+	switch {
+	case sample.IsZero() || now.Sub(sample) > time.Minute+interval:
+		wait.since = time.Time{}
+	// A provider may publish once a minute. Keep the observation between
+	// updates, but require a recent reading to start or confirm demand.
+	case now.Sub(sample) > 2*interval:
+	case wait.since.IsZero():
+		wait.since = now
+	case sample.Sub(wait.since) >= window:
+		// A busy VM can defer migration. Keep the observation and check
+		// usage again on retry, allowing one poll interval for jitter.
+		requeue = 0
+	}
+
+	h.mu.Lock()
+	h.inplaceResizeWaits[key] = wait
+	h.mu.Unlock()
+
+	return requeue
+}
+
+func (h *HotplugHandler) demandSample(ctx context.Context, pod *corev1.Pod, now time.Time) time.Time {
+	metrics := &unstructured.Unstructured{}
+	metrics.SetAPIVersion("metrics.k8s.io/v1beta1")
+	metrics.SetKind("PodMetrics")
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	if err := h.apiReader.Get(ctx, client.ObjectKeyFromObject(pod), metrics); err != nil {
+		logger.FromContext(ctx).Debug("Waiting for CPU usage before live migration", logger.SlogErr(err))
+		return time.Time{}
+	}
+
+	stamp, _, _ := unstructured.NestedString(metrics.Object, "timestamp")
+
+	at, err := time.Parse(time.RFC3339, stamp)
+	if err != nil || at.After(now.Add(5*time.Second)) {
+		return time.Time{}
+	}
+
+	containers, _, _ := unstructured.NestedSlice(metrics.Object, "containers")
+
+	for _, c := range pod.Status.ContainerStatuses {
+		if !commonvm.IsComputeContainer(c.Name) || c.AllocatedResources.Cpu().Sign() <= 0 {
+			continue
+		}
+
+		for _, raw := range containers {
+			item, ok := raw.(map[string]any)
+			if !ok || item["name"] != c.Name {
+				continue
+			}
+
+			value, _, _ := unstructured.NestedString(item, "usage", "cpu")
+			usage, err := resource.ParseQuantity(value)
+
+			if err == nil && usage.Cmp(*c.AllocatedResources.Cpu()) > 0 {
+				return at
+			}
+		}
+	}
+
+	return time.Time{}
 }
 
 func (h *HotplugHandler) listMigrations(ctx context.Context, vm *v1alpha2.VirtualMachine) ([]*v1alpha2.VirtualMachineOperation, error) {

@@ -109,6 +109,34 @@ var _ = Describe("Evaluate", func() {
 		Expect(plan.Mark).To(Equal("pod-1/"))
 	})
 
+	DescribeTable("checks demand only for a deferred automatic CPU change", func(mode, reason string, memory, active, want bool) {
+		in := Input{Now: t0, VM: newVM(mode), KVVMI: newKVVMI("50"), Pod: newPod("pod", t0)}
+		in.Pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: reason}}
+
+		in.KVVMI.Status.Conditions = []virtv1.VirtualMachineInstanceCondition{{Type: virtv1.VirtualMachineInstanceVCPUChange, Status: corev1.ConditionTrue}}
+		if memory {
+			in.KVVMI.Status.Conditions = append(in.KVVMI.Status.Conditions, virtv1.VirtualMachineInstanceCondition{Type: virtv1.VirtualMachineInstanceMemoryChange, Status: corev1.ConditionTrue})
+		}
+
+		if active {
+			in.VMOPs = []*v1alpha2.VirtualMachineOperation{newVMOP(v1alpha2.VMOPPhaseInProgress, key("50"), t0, time.Time{})}
+		}
+
+		plan := Evaluate(in)
+		Expect(plan.DeferredCPU != nil).To(Equal(want))
+
+		if active {
+			Expect(plan.Phase).To(Equal(PhaseMigrating))
+		}
+	},
+		Entry("shortage", "Auto", corev1.PodReasonDeferred, false, false, true),
+		Entry("explicit CPU", "50%", corev1.PodReasonDeferred, false, false, false),
+		Entry("memory change", "Auto", corev1.PodReasonDeferred, true, false, false),
+		Entry("infeasible", "Auto", corev1.PodReasonInfeasible, false, false, false),
+		Entry("already migrating", "Auto", corev1.PodReasonDeferred, false, true, false),
+		Entry("node accepted the request", "Auto", "", false, false, false),
+	)
+
 	It("waits for any unfinished migration of the virtual machine", func() {
 		user := newVMOP(v1alpha2.VMOPPhaseInProgress, "", t0.Add(-time.Minute), time.Time{})
 		delete(user.Annotations, annotations.AnnVMOPWorkloadUpdate)

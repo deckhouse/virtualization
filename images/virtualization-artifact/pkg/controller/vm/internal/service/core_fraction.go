@@ -56,11 +56,7 @@ type Decision struct {
 	Direction           Direction
 }
 
-// CoreFractionService derives the desired coreFraction for an autoscaled VM from a
-// VPA recommendation. It inverts the CPU target into the coreFraction whose requests
-// cover it (kept below 100% to keep the pod Burstable) and snaps it to the sizing
-// policy grid. To avoid flapping it acts only when the current CPU request leaves the
-// recommended range [LowerBound, UpperBound].
+// CoreFractionService converts the compute container recommendation to a VM CPU share.
 type CoreFractionService struct{}
 
 func NewCoreFractionService() *CoreFractionService {
@@ -78,22 +74,18 @@ func (s *CoreFractionService) Calculate(vm *v1alpha2.VirtualMachine, class *v1al
 		return Decision{}, fmt.Errorf("parse effective coreFraction of %s/%s: %w", vm.GetNamespace(), vm.GetName(), err)
 	}
 
-	// The current CPU request is cores*10m per coreFraction percent. Hold still while
-	// it stays inside the recommended range.
-	currentReqMilli := int64(cores) * 10 * int64(current)
-	belowLower := rec.LowerMilli > 0 && currentReqMilli < rec.LowerMilli
+	hold := Decision{CurrentCoreFraction: current, DesiredCoreFraction: current}
+	rec = rec.forProfile(vm.Spec.CPU.CoreFraction, int64(cores)*1000)
+	request := int64(cores) * 10 * int64(current)
+	below := rec.LowerMilli > 0 && request < rec.LowerMilli
+	above := rec.UpperMilli > 0 && request > rec.UpperMilli
 
-	aboveUpper := rec.UpperMilli > 0 && currentReqMilli > rec.UpperMilli
-	if !belowLower && !aboveUpper {
-		return Decision{CurrentCoreFraction: current, DesiredCoreFraction: current, Direction: DirectionNone}, nil
+	if !below && !above {
+		return hold, nil
 	}
 
 	raw := sizingpolicy.NeededCoreFraction(cores, rec.TargetMilli)
-	steps := sizingpolicy.AutoCoreFractions(class, cores)
-	// With no policy (or a policy that lists no fractions) the steps are the default grid,
-	// which tops out at 99%. A policy contributes its own steps without 100%, so desired
-	// never leaves what the policy allows and holds at its top step.
-	desired := sizingpolicy.QuantizeCoreFractionUp(raw, steps)
+	desired := sizingpolicy.BoundAutoCoreFraction(sizingpolicy.MatchSizingPolicy(class, cores), raw)
 
 	d := Decision{CurrentCoreFraction: current, DesiredCoreFraction: desired}
 	switch {
@@ -106,4 +98,28 @@ func (s *CoreFractionService) Calculate(vm *v1alpha2.VirtualMachine, class *v1al
 	}
 
 	return d, nil
+}
+
+// forProfile keeps the original target as the performance growth threshold.
+// Round lower bounds up and upper bounds down to preserve strict comparisons
+// against integer requests. Values above twice the VM capacity cannot affect the result.
+func (r Recommendation) forProfile(profile string, capacity int64) Recommendation {
+	if profile == v1alpha2.CoreFractionAuto {
+		return r
+	}
+
+	if r.LowerMilli <= 0 || r.LowerMilli > r.TargetMilli || r.TargetMilli > r.UpperMilli {
+		return Recommendation{}
+	}
+
+	target := min(r.TargetMilli, 2*capacity)
+
+	switch profile {
+	case v1alpha2.CoreFractionAutoPerformance:
+		return Recommendation{LowerMilli: target, TargetMilli: (3*target + 1) / 2, UpperMilli: 3 * min(r.UpperMilli, 2*capacity) / 2}
+	case v1alpha2.CoreFractionAutoEconomy:
+		return Recommendation{LowerMilli: (min(r.LowerMilli, 2*capacity) + 1) / 2, TargetMilli: (target + 1) / 2, UpperMilli: target / 2}
+	default:
+		return r
+	}
 }

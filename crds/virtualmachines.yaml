@@ -77,8 +77,8 @@ spec:
               type: object
             spec:
               x-kubernetes-validations:
-                - rule: "!has(self.cpu.coreFraction) || self.cpu.coreFraction == 'Auto' || (self.cpu.coreFraction.endsWith('%') && int(self.cpu.coreFraction.replace('%', '')) >= 1 && int(self.cpu.coreFraction.replace('%', '')) <= 100)"
-                  message: "Core fraction must be 'Auto' or a percentage between 1% and 100%."
+                - rule: "!has(self.cpu.coreFraction) || self.cpu.coreFraction in ['Auto', 'AutoPerformance', 'AutoEconomy'] || (self.cpu.coreFraction.endsWith('%') && int(self.cpu.coreFraction.replace('%', '')) >= 1 && int(self.cpu.coreFraction.replace('%', '')) <= 100)"
+                  message: "Core fraction must be 'Auto', 'AutoPerformance', 'AutoEconomy', or a percentage between 1% and 100%."
                 - rule: "has(self.osType) && self.osType == 'Legacy' ? !has(self.bootloader) || self.bootloader == 'BIOS' : true"
                   message: "The Legacy osType requires the BIOS bootloader."
                 - rule: "has(self.osType) && self.osType == 'Legacy' ? !has(self.provisioning) : true"
@@ -957,9 +957,12 @@ spec:
                       description: Number of cores.
                     coreFraction:
                       type: string
-                      pattern: ^(Auto|(100|[1-9][0-9]?)%)$
+                      pattern: ^(Auto|AutoPerformance|AutoEconomy|(100|[1-9][0-9]?)%)$
                       description: |
-                        Guaranteed share of CPU time allocated to the VM. Specified as a percentage, or `Auto` to let the Vertical VirtualMachine Autoscaler (available in EE) manage it; the value recommended by the autoscaler is then published in `.status.recommendedResources.cpu.coreFraction`, and the applied one in `.status.resources.cpu.coreFraction`.
+                        Set a fixed CPU percentage or select an automatic mode in EE.
+                        Auto follows CPU usage. AutoPerformance requests extra capacity.
+                        AutoEconomy requests less CPU for background jobs.
+                        The class limits the range. Automatic modes never select 100%.
                         The allowed range is defined by `sizePolicy` in the selected VirtualMachineClass. If `sizePolicy` is not set, use values in the `1–100%` range.
                         If the parameter is not specified, the default value from the class `sizePolicy` is used.
                         If no default is set in the class, `100%` is applied.
@@ -1402,7 +1405,7 @@ spec:
                 recommendedResources:
                   type: object
                   description: |
-                    Resource values recommended by the Vertical VirtualMachine Autoscaler (available in EE). Empty when autoscaling is off for the VM.
+                    Resource values selected automatically for the VM in EE. Empty when autoscaling is off for the VM.
                   properties:
                     cpu:
                       type: object
@@ -1413,7 +1416,7 @@ spec:
                           type: string
                           pattern: ^(100|[1-9][0-9]?)%$
                           description: |
-                            Core fraction recommended by the autoscaler when `.spec.cpu.coreFraction` is `Auto`.
+                            Core fraction recommended by the autoscaler in an automatic mode.
                             The virtual machine controller applies it and publishes the applied value in `.status.resources.cpu.coreFraction`. Empty when autoscaling is off.
                 virtualMachinePods:
                   description: List of virtual machine pods.

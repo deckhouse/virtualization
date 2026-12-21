@@ -141,7 +141,9 @@ type CpuDiscovery struct {
 type SizingPolicy struct {
 	// Memory sizing policy.
 	Memory *SizingPolicyMemory `json:"memory,omitempty"`
-	// Allowed values of the `coreFraction` parameter.
+	// Allowed percentages for manual selection. Automatic modes use all whole
+	// percentages between the minimum and maximum, up to 99%. Without a list
+	// the range is 1% to 99%. Automatic modes require at least two percentages in the range.
 	CoreFractions []CoreFractionValue `json:"coreFractions,omitempty"`
 	// The CEL rule below is what MaxItems on SizingPolicies bounds: without it the apiserver
 	// rejects the whole CRD, because it estimates the rule cost from the number of items an
@@ -151,7 +153,7 @@ type SizingPolicy struct {
 
 	// A default `CoreFraction` value for a `VirtualMachine` if it is not provided:
 	// a percentage from 1 to 100, or the string `Auto` to hand the core fraction over
-	// to the Vertical VirtualMachine Autoscaler (EE). `Auto` is never an allowed value
+	// to DP (EE). `Auto` is never an allowed value
 	// of `coreFractions` — it is a mode, not a share of a CPU core.
 	//
 	// +kubebuilder:validation:XIntOrString

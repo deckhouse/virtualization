@@ -131,7 +131,8 @@ func TestCoreFractionSizingPolicy(t *testing.T) {
 		{"two fractions", []v1alpha2.CoreFractionValue{50, 99}, true},
 		{"no constraint", nil, true},
 		{"single fraction", []v1alpha2.CoreFractionValue{50}, false},
-		{"single fraction plus 100%", []v1alpha2.CoreFractionValue{50, 100}, false},
+		{"range up to 99%", []v1alpha2.CoreFractionValue{50, 100}, true},
+		{"only 99%", []v1alpha2.CoreFractionValue{99, 100}, false},
 		{"only 100%", []v1alpha2.CoreFractionValue{100}, false},
 	}
 
@@ -139,8 +140,10 @@ func TestCoreFractionSizingPolicy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			v := NewCoreFractionValidator(coreFractionClient(t, tt.fractions...), newAutoscalerFeatureGate(t, true, true))
 
-			if _, err := v.ValidateCreate(context.Background(), vmWithCoreFraction(v1alpha2.CoreFractionAuto)); (err == nil) != tt.valid {
-				t.Errorf("ValidateCreate: got err %v, want valid=%v", err, tt.valid)
+			for _, mode := range []string{v1alpha2.CoreFractionAuto, v1alpha2.CoreFractionAutoPerformance, v1alpha2.CoreFractionAutoEconomy} {
+				if _, err := v.ValidateCreate(context.Background(), vmWithCoreFraction(mode)); (err == nil) != tt.valid {
+					t.Errorf("ValidateCreate: got err %v, want valid=%v", err, tt.valid)
+				}
 			}
 			// An explicit fraction is none of this validator's business.
 			if _, err := v.ValidateCreate(context.Background(), vmWithCoreFraction("50%")); err != nil {
@@ -189,5 +192,31 @@ func TestCoreFractionSizingPolicyRatchet(t *testing.T) {
 
 	if _, err := v.ValidateUpdate(context.Background(), auto, auto); err != nil {
 		t.Errorf("update of an existing Auto VM must be allowed with a single-step policy, got %v", err)
+	}
+}
+
+func TestCoreFractionProfileUpdateWhenDisabled(t *testing.T) {
+	v := NewCoreFractionValidator(coreFractionClient(t, 10, 50), newAutoscalerFeatureGate(t, false, true))
+	old := vmWithCoreFraction(v1alpha2.CoreFractionAutoPerformance)
+
+	for _, tt := range []struct {
+		name    string
+		change  func(*v1alpha2.VirtualMachine)
+		allowed bool
+	}{
+		{"metadata", func(vm *v1alpha2.VirtualMachine) { vm.Labels = map[string]string{"app": "service"} }, true},
+		{"manual", func(vm *v1alpha2.VirtualMachine) { vm.Spec.CPU.CoreFraction = "50%" }, true},
+		{"profile", func(vm *v1alpha2.VirtualMachine) { vm.Spec.CPU.CoreFraction = v1alpha2.CoreFractionAutoEconomy }, false},
+		{"cores", func(vm *v1alpha2.VirtualMachine) { vm.Spec.CPU.Cores++ }, false},
+		{"class", func(vm *v1alpha2.VirtualMachine) { vm.Spec.VirtualMachineClassName = "other" }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			updated := old.DeepCopy()
+			tt.change(updated)
+
+			if _, err := v.ValidateUpdate(context.Background(), old, updated); (err == nil) != tt.allowed {
+				t.Errorf("ValidateUpdate: got err %v, want allowed=%v", err, tt.allowed)
+			}
+		})
 	}
 }

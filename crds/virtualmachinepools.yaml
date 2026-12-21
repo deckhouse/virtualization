@@ -1304,14 +1304,12 @@ spec:
                           properties:
                             coreFraction:
                               description: |-
-                                Guaranteed share of CPU that will be allocated to the VM. Specified as a percentage,
-                                or `Auto` to let the Vertical VirtualMachine Autoscaler (EE) manage it: the value
-                                recommended by the autoscaler is then published in
-                                `status.recommendedResources.cpu.coreFraction`, and the applied one in
-                                `status.resources.cpu.coreFraction`.
-                                The range of available values is defined in the VirtualMachineClass sizing policy.
+                                Set a fixed CPU percentage or select an automatic mode in EE.
+                                Auto follows CPU usage. AutoPerformance requests extra capacity.
+                                AutoEconomy requests less CPU for background jobs.
+                                The class limits the range. Automatic modes never select 100%.
                                 If not specified, the default value from the VirtualMachineClass will be used.
-                              pattern: ^(Auto|(100|[1-9][0-9]?)%)$
+                              pattern: ^(Auto|AutoPerformance|AutoEconomy|(100|[1-9][0-9]?)%)$
                               type: string
                             cores:
                               description:

@@ -94,7 +94,7 @@ var _ = Describe("Default core fraction validator", func() {
 		It("is rejected when the autoscaling features are disabled", func() {
 			_, err := validators.NewDefaultCoreFractionValidator(gate(false)).
 				ValidateCreate(ctx, newVMClass(auto(), 25, 50, 100))
-			Expect(err).To(MatchError(ContainSubstring("vertical VirtualMachine autoscaling is disabled")))
+			Expect(err).To(MatchError(ContainSubstring("automatic CPU share selection is disabled")))
 		})
 
 		It("stays editable once set, even with the features disabled", func() {
@@ -123,7 +123,7 @@ var _ = Describe("Default core fraction validator", func() {
 			},
 			// 100% is never used automatically, so it does not count as a step.
 			Entry("a single core fraction", 50),
-			Entry("a single core fraction plus 100%", 50, 100),
+			Entry("only 99% remains", 99, 100),
 			Entry("only 100%", 100),
 		)
 	})

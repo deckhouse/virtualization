@@ -24,7 +24,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	types "k8s.io/apimachinery/pkg/types"
 	"k8s.io/component-base/featuregate"
 	"k8s.io/utils/ptr"
@@ -239,7 +241,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 			mockMigration := newMigrationMock(settings.shouldMigrate)
 			gate := newGate()
 
-			h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 			if settings.waitTimeoutExpired {
 				h.inplaceResizeTimeout = 0
 			}
@@ -415,6 +417,179 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 		),
 	)
 
+	DescribeTable("checks demand before migrating a deferred automatic CPU increase", func(mode string, delay time.Duration, scenario string) {
+		resize := inPlaceResizeState{
+			inProgress: true, conditionReason: virtv1.VirtualMachineInstanceReasonPodResizePending,
+			podResizePendingReason: corev1.PodReasonDeferred,
+		}
+		vm, kvvmi := newVMAndKVVMI(false, resize)
+		vm.Spec.CPU.CoreFraction = mode
+
+		kvvmi.Status.Conditions = append(kvvmi.Status.Conditions, virtv1.VirtualMachineInstanceCondition{
+			Type: virtv1.VirtualMachineInstanceVCPUChange, Status: corev1.ConditionTrue,
+		})
+		pod := newLauncherPod(kvvmi, resize)
+		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: "d8v-compute", AllocatedResources: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+		}}
+
+		if scenario == "lag" {
+			pod.Status.ContainerStatuses[0].AllocatedResources[corev1.ResourceCPU] = resource.MustParse("800m")
+		}
+
+		fakeClient = setupEnvironment(vm, kvvmi, pod)
+		migration := newMigrationMock(true)
+		gate := newGate()
+		h := NewHotplugHandler(fakeClient, fakeClient, migration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		now := time.Now().UTC().Truncate(time.Second)
+		h.now = func() time.Time { return now }
+		check := func(usage string, age time.Duration, migrate bool) {
+			GinkgoHelper()
+
+			metrics := &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "metrics.k8s.io/v1beta1", "kind": "PodMetrics",
+				"metadata":   map[string]any{"name": pod.Name, "namespace": pod.Namespace},
+				"timestamp":  now.Add(-age).Format(time.RFC3339),
+				"containers": []any{map[string]any{"name": "d8v-compute", "usage": map[string]any{"cpu": usage}}},
+			}}
+			if usage != "" {
+				Expect(fakeClient.Create(ctx, metrics)).To(Succeed())
+
+				defer func() { Expect(fakeClient.Delete(ctx, metrics)).To(Succeed()) }()
+			}
+
+			result, err := h.Handle(ctx, vm)
+			if migrate {
+				Expect(err).To(MatchError(serviceCompleteErr))
+				Expect(migration.MigrateCalls()).To(HaveLen(1))
+			} else {
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+				Expect(migration.MigrateCalls()).To(BeEmpty())
+			}
+
+			now = now.Add(15 * time.Second)
+		}
+
+		switch scenario {
+		case "drop":
+			check("400m", 0, false)
+			check("100m", 0, false)
+		case "missing":
+			check("400m", 0, false)
+			check("", 0, false)
+		case "stale":
+			check("400m", 0, false)
+			check("400m", 2*time.Minute, false)
+		case "lag":
+			// A fresh timestamp can still reflect CPU use from the previous load period.
+			for _, usage := range []string{"1561m", "1561m", "5364m", "1004m", "1004m", "205m"} {
+				check(usage, 0, false)
+			}
+
+			check("205m", 0, false)
+			check("205m", 0, false)
+
+			return
+		case "busy", "busy-drop":
+			for elapsed := time.Duration(0); elapsed < delay; elapsed += 15 * time.Second {
+				check("400m", 0, false)
+			}
+
+			busy := newMigrationMock(false)
+			h.migration = busy
+
+			check("400m", 0, false)
+			Expect(busy.MigrateCalls()).To(HaveLen(1))
+
+			h.migration = migration
+			now = now.Add(hotplugMigrationRetryInterval - 15*time.Second + time.Second)
+
+			if scenario == "busy" {
+				check("400m", 0, true)
+				return
+			}
+
+			check("100m", 0, false)
+		case "minute":
+			for range 2 {
+				check("400m", 0, false)
+				check("400m", 15*time.Second, false)
+				check("400m", 30*time.Second, false)
+				check("400m", 45*time.Second, false)
+			}
+
+			check("400m", 0, true)
+
+			return
+		case "late":
+			for elapsed := time.Duration(0); elapsed < delay; elapsed += 15 * time.Second {
+				check("400m", 0, false)
+			}
+
+			for range 4 {
+				check("400m", 45*time.Second, false)
+			}
+
+			check("400m", 0, true)
+
+			return
+		case "repeat":
+			for i := range 7 {
+				check("400m", time.Duration(i)*15*time.Second, false)
+			}
+		case "profile":
+			check("400m", 0, false)
+
+			vm.Spec.CPU.CoreFraction = v1alpha2.CoreFractionAutoPerformance
+		case "pod":
+			check("400m", 0, false)
+
+			pod.UID = "replacement"
+			kvvmi.Status.ActivePods = map[types.UID]string{pod.UID: nodeName}
+			fakeClient = setupEnvironment(vm, kvvmi, pod)
+			h.client = fakeClient
+			h.apiReader = fakeClient
+			h.inplaceResize = inplaceresize.New(gate, fakeClient)
+		case "applied":
+			check("400m", 0, false)
+
+			pod.Status.Conditions = nil
+			h.client = setupEnvironment(vm, kvvmi, pod)
+			h.inplaceResize = inplaceresize.New(gate, h.client)
+
+			result, err := h.Handle(ctx, vm)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.RequeueAfter).To(BeZero())
+			Expect(migration.MigrateCalls()).To(BeEmpty())
+			Expect(h.inplaceResizeWaits).To(BeEmpty())
+
+			return
+		}
+
+		for elapsed := time.Duration(0); elapsed < delay; elapsed += 15 * time.Second {
+			check("400m", 0, false)
+		}
+
+		check("400m", 0, true)
+	},
+		Entry("usage can lag behind a short burst", "AutoPerformance", 90*time.Second, "lag"),
+		Entry("performance", v1alpha2.CoreFractionAutoPerformance, 90*time.Second, ""),
+		Entry("samples one minute apart confirm demand", "AutoPerformance", 90*time.Second, "minute"),
+		Entry("a delayed sample cannot trigger migration", "AutoPerformance", 90*time.Second, "late"),
+		Entry("retry after a busy VM checks current usage without restarting", "AutoPerformance", 90*time.Second, "busy"),
+		Entry("a drop while the VM is busy cancels migration", "AutoPerformance", 90*time.Second, "busy-drop"),
+		Entry("balanced", v1alpha2.CoreFractionAuto, 2*time.Minute, ""),
+		Entry("economy", v1alpha2.CoreFractionAutoEconomy, 5*time.Minute, ""),
+		Entry("a drop to the reservation starts a new window", "AutoPerformance", 90*time.Second, "drop"),
+		Entry("missing metrics interrupt the window", "AutoPerformance", 90*time.Second, "missing"),
+		Entry("an old sample interrupts the window", "AutoPerformance", 90*time.Second, "stale"),
+		Entry("a single sample cannot confirm demand", "AutoPerformance", 90*time.Second, "repeat"),
+		Entry("a different profile starts a new window", "Auto", 90*time.Second, "profile"),
+		Entry("a replacement pod starts a new window", "AutoPerformance", 90*time.Second, "pod"),
+		Entry("the node can still apply the change", "AutoPerformance", 90*time.Second, "applied"),
+	)
+
 	Describe("migration of a pending configuration", func() {
 		var (
 			vm    *v1alpha2.VirtualMachine
@@ -433,7 +608,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 			fakeClient = setupEnvironment(vm, append(objs, kvvmi, newLauncherPod(kvvmi, inPlaceResizeState{}))...)
 			mockMigration := newMigrationMock(false)
 			gate := newGate()
-			h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 			result, err := h.Handle(ctx, vm)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -513,7 +688,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(false)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
@@ -533,7 +708,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(false)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
@@ -558,7 +733,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 		}
 
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, newMigrationMock(false), inplaceresize.New(gate, fakeClient), gate, recorder)
+		h := NewHotplugHandler(fakeClient, fakeClient, newMigrationMock(false), inplaceresize.New(gate, fakeClient), gate, recorder)
 		h.inplaceResizeTimeout = 0
 
 		// The fallback is re-evaluated on every reconcile, but the user must not be flooded.
@@ -577,7 +752,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(true)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 
 		// The runtime never confirms this resize, so it falls back to live migration.
 		h.inplaceResizeTimeout = 0
@@ -604,7 +779,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(true)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		h.inplaceResizeTimeout = time.Minute
 
 		setMemoryChange := func(status corev1.ConditionStatus) {
@@ -663,7 +838,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 			mockMigration := newMigrationMock(true)
 			gate := newGate()
-			h := NewHotplugHandler(fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, recorder)
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, recorder)
 			h.inplaceResizeTimeout = 0
 
 			result, err := h.Handle(ctx, vm)

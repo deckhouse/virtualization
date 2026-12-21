@@ -1271,63 +1271,98 @@ spec:
     coreFraction: 20%
 ```
 
-In this example, the machine gets two virtual cores and a guaranteed 20% of the power of each, that is, 0.4 cores in total, regardless of the node load. When the node has free resources, the machine can take both cores in full. Such a reserve lets you keep more machines on a node than it has physical cores, without losing stability under load.
+In this example, the VM has a guaranteed share of 20% of each of two cores, or 0.4 cores in total. If the node has enough spare CPU time, the VM can use both cores in full.
 
-If `coreFraction` isn't set, each virtual core gets 100% of a physical one.
+If you omit `coreFraction`, DP checks the VM class settings for the selected number of cores.
 
-{{< alert level="info" >}}
-An administrator can restrict the set of allowed `coreFraction` values in the sizing policy of the VM class, and then you have to choose from them.
-{{< /alert >}}
+- If the class specifies a default (`defaultCoreFraction`), DP uses it. The default can be a percentage or `Auto`.
+- Otherwise, DP uses 100% if the class allows it. If the class excludes 100%, you must specify an allowed value to create the VM.
 
-The guaranteed share is taken into account when selecting a node, so a machine doesn't start where the node can't provide the guarantees to all machines placed on it. The figure shows two machines with one core each, the first with `coreFraction: 20%` and the second with `coreFraction: 80%`.
+DP accounts for each VM's guaranteed CPU share when it selects a node. If a VM uses only part of its share, other VMs on the node can temporarily use the spare CPU time.
 
-![Diagram of how coreFraction affects the guaranteed share of CPU time](./images/vm-corefraction.png)
+![VM 1 with a guaranteed share of 20% runs alone and then shares the node with VM 2, which has a guaranteed share of 80%](./images/vm-corefraction.png)
+
+In the top chart, VM 1 runs alone. Depending on the load, it can use less than its guaranteed 20% or use the entire core.
+
+In the bottom chart, VM 2 runs on the same node. While VM 2 uses 40% of the core, VM 1 can use the remaining 60%. When both VMs run computations continuously, they get their guaranteed shares of 20% and 80%. The diagram excludes system overhead.
 
 #### Automatic coreFraction (Auto)
 
-DP can pick the CPU time share on its own, following how much the machine consumes.
+When the workload varies, DP can adjust the CPU share based on VM usage. You do not have to change the reserve manually each time demand rises or falls. The number of virtual cores and the amount of memory stay the same.
+
+##### How to choose a mode
+
+| Your goal | What to choose | What to consider |
+|---|---|---|
+| Avoid adjusting the CPU share manually as demand changes | `Auto` | Start here. Keep this mode if the application handles peaks without slowing down other VMs. |
+| Reduce latency when VMs compete for CPU | `AutoPerformance` | DP can increase the request sooner than in `Auto` mode. When DP recalculates the share, it adds 50% to estimated demand. Other VMs on the node may slow down. |
+| Free up resources for other VMs when a task can take longer | `AutoEconomy` | DP can increase the request later than in `Auto` mode. When DP recalculates the share, it requests half the estimated demand. Under heavy load, the task may miss its deadline. |
+| Have a known reserve at startup or at the start of a short spike | A fixed percentage | Automatic selection may not respond in time for a short spike. A fixed reserve remains in place even when the VM is idle. |
+
+![As load increases, AutoPerformance requests 150% of estimated demand, Auto requests 100%, and AutoEconomy requests 50%](./images/vm-corefraction-profiles.png)
+
+The diagram uses the same estimated CPU demand (`D`) for all modes. It shows requests before rounding and VM class limits apply.
+
+There is no fixed delay after load increases. With each new estimate, DP checks whether the current request is below the threshold for the selected mode. This threshold depends on CPU usage history. Several modes can increase the request at the same time. A short spike may end without a change in the reserve.
+
+The mode does not change VM priority or guarantee response times. The VM may retain its reserve after demand drops. To evaluate the result, compare response times or task duration before and after the change under the same load. Check how latency changes for other VMs on the node.
+
+##### How to enable automatic selection
 
 {{< alert level="info" >}}
-The feature is available in commercial DP editions and is in the Alpha stage. It requires the enabled [`vertical-pod-autoscaler`](/modules/vertical-pod-autoscaler/) module, which picks the core fraction, and the `HotplugCPUAndMemoryWithInPlaceResize` feature in the module settings. The feature works with Kubernetes 1.33 or later, both on the control plane and on every node running VMs.
+The feature is available in commercial DP editions and is in the Alpha stage. DP requires the [`vertical-pod-autoscaler`](/modules/vertical-pod-autoscaler/) module to estimate CPU usage. All automatic modes require the administrator to enable `HotplugCPUAndMemoryWithInPlaceResize`. The feature works with Kubernetes 1.33 or later, both on the control plane and on every node running VMs.
 {{< /alert >}}
 
-Instead of a fixed percentage, you can set `coreFraction: Auto`. Then DP picks the fraction, raising it when the machine lacks CPU and lowering it when the machine is idle. The number of cores and the amount of memory stay unchanged, and the new fraction applies without a restart.
+Set the mode in `spec.cpu.coreFraction`. The VM class can set `Auto` as the default. To use `AutoPerformance` or `AutoEconomy`, specify the mode explicitly.
 
-```yaml
-spec:
-  cpu:
-    cores: 4
-    coreFraction: Auto
-```
+##### Initial CPU share
 
-The selection works as follows:
+- **A new VM** starts at 10%. If this share is outside the class range, DP uses the nearest boundary.
+- **A running VM** keeps its current share until the first load estimate is available. If the share is outside the class range, DP uses the nearest boundary. If you also change the core count or switch from 100%, the rule for new VMs applies.
+- **When you switch automatic modes**, DP keeps the usage history. If an estimate is available, the request can change immediately. The reserve depends on estimated demand, so switching to `AutoEconomy` does not necessarily halve the current request.
 
-- A machine created with the `Auto` value starts at 10% or the nearest value allowed by the sizing policy, because a machine with no consumption history counts as idle.
-- A machine moved to `Auto` from a fixed percentage also starts at 10% or the nearest value allowed by the sizing policy, not at its previous share. Until the first recommendation, its guaranteed share may go down.
-- The fraction changes in steps. If the class sizing policy defines a `coreFractions` list, its values become the steps, otherwise 5%, 10%, 15%, 20%, 30%, 40%, 50%, 60%, 70%, 80%, 90%, and 99% are used.
-- The 100% value is never selected automatically, because at that value the CPU requests equal the limits, and such a machine can't be changed without a restart. If 100% is listed in `coreFractions`, it simply isn't used, and the ceiling becomes the next value down, while without a sizing policy the ceiling is 99%.
-- For the same reason, the sizing policy has to leave at least two values to choose from. A policy that allows only 50%, or 50% and 100%, would pin the machine at 50% forever, so such a combination is rejected and you have to set the fraction explicitly.
-- The recommended value is published in the [`.status.recommendedResources.cpu.coreFraction`](cr.html#virtualmachine-v1alpha2-status-recommendedresources-cpu-corefraction) field, and the share assigned to the machine in [`.status.resources.cpu.coreFraction`](cr.html#virtualmachine-v1alpha2-status-resources-cpu-corefraction). Until the node applies it, the `ConfigurationApplied` condition has the `False` status and explains why. Every change is reported by the `CoreFractionScaling` event.
+##### How the VM class limits your choices
 
-If the node doesn't have enough CPU for the new share:
+The VM class can specify a `coreFractions` list for the current core count. For manual selection, choose a value from the list. Automatic modes use all whole percentages between the minimum and maximum, inclusive, up to 99%. Without a list, automatic modes use 1% to 99%. DP rounds the calculated share up to a whole percentage and limits it to this range.
 
-- The machine moves to another node and keeps running, at every step of the selection.
-- If the move fails, Deckhouse Platform retries it after 5, 10, and 15 minutes. If it still fails, the machine keeps running with the previous share, and the `ConfigurationApplied` condition shows the share selected, the one the machine runs with, and why the move failed.
-- If the machine can't be moved, for example it's pinned to its node, the new share waits until its node has free CPU.
+If the range contains fewer than two values, you cannot enable automatic selection. After a module upgrade, these rules also apply to VMs that already use `Auto`.
 
-The machine is never restarted for a selected share, even with `restartApprovalMode: Automatic`.
+##### How to check whether the share changed
 
-The `CoreFractionAutoscaling` condition shows whether the selection is running. While it works, the condition has the `True` status, and for the first few minutes, until statistics accumulate, the reason is `WaitingForRecommendation`, and then `CoreFractionAutoscalingEnabled`.
+Compare two fields in the VM status.
+
+- [`.status.recommendedResources.cpu.coreFraction`](cr.html#virtualmachine-v1alpha2-status-recommendedresources-cpu-corefraction) shows the recommended CPU share. DP emits a `CoreFractionScaling` event when CPU usage prompts a change in the recommendation. A change due to new VM class limits does not trigger this event.
+- [`.status.resources.cpu.coreFraction`](cr.html#virtualmachine-v1alpha2-status-resources-cpu-corefraction) shows the share that the VM has received. If the change is pending, check the reason in the `ConfigurationApplied` condition with status `False`.
+
+##### What happens when the node lacks CPU capacity
+
+If the node defers an automatic CPU share increase, DP checks whether VM usage exceeds the current guaranteed share. This check applies only when both the vCPU count and the memory size stay the same. The node can apply the change as soon as CPU becomes available.
+
+If the VM can migrate, DP waits for measurements to confirm the need for more CPU. The minimum time between the first reading above the guaranteed share and the confirming reading is 90 seconds for `AutoPerformance`, 2 minutes for `Auto`, and 5 minutes for `AutoEconomy`. These intervals apply only to the migration decision. They do not determine when DP recalculates the share.
+
+If a reading is at or below the guaranteed share, the observation period restarts at the next reading above it. A brief drop between readings can go undetected. Without recent CPU metrics (`metrics.k8s.io`), DP waits for a new reading. If migration is unavailable, the VM waits for CPU on its node.
+
+If the readings confirm excess usage and migration is allowed, DP starts a live migration. After a failure, DP checks usage again. The minimum retry intervals are 5, 10, and 15 minutes. If all attempts fail, the VM keeps its previous share. The `ConfigurationApplied` condition shows the reason.
+
+Application response times can increase during migration. Check how the application and its clients handle delays and timeouts.
+
+DP applies an automatically selected share without restarting the VM, even with `restartApprovalMode: Automatic`.
+
+##### How to check whether automatic selection is active
+
+A `CoreFractionAutoscaling` status of `True` means that automatic selection is active. The reason `WaitingForRecommendation` means that DP is still collecting usage data. When an estimate is available, the reason changes to `CoreFractionAutoscalingEnabled`.
 
 If the selection becomes unavailable, the condition switches to `False`, and the reason explains why:
 
-- `CoreFractionAutoscalingDisabled`: Vertical autoscaling is disabled.
+- `CoreFractionAutoscalingDisabled`: Automatic CPU share selection is disabled.
 - `InPlaceResizeDisabled`: In-place resource changes are disabled.
-- `SizingPolicyHasNoSteps`: The sizing policy is narrowed down to a single value.
+- `SizingPolicyHasNoSteps`: Fewer than two values are available in the class range.
 
 The machine keeps running with its current fraction, but stops following the load.
 
-To opt out of automatic selection, set an explicit percentage. Switching between `100%` and `Auto` in either direction requires a machine restart, because it changes the QoS class, and the other transitions apply on the fly.
+Before you downgrade to a version without the new modes, select `Auto` or an allowed percentage and wait for the change to take effect.
+
+To disable automatic selection, set a percentage manually. Switching between `100%` and any automatic mode requires a VM restart because the QoS class changes. If the VM cannot migrate and you set a percentage that differs from the current share, you must also restart the VM. Check the `ConfigurationApplied` condition and the list of changes in `.status.restartAwaitingChanges`.
 
 ### Sizing policy
 
@@ -2220,7 +2255,7 @@ If the node can't apply a new number of cores, CPU core fraction, or amount of m
 - If the machine has moved but the change hasn't applied within a minute, Deckhouse Platform moves it once more. If the change still hasn't applied after the second move, a restart is required.
 - A new CPU change made while the previous one is pending waits until the previous one applies. The other changes of the machine apply as usual.
 
-A share selected with `coreFraction: Auto` never requires a restart, see [Automatic coreFraction (Auto)](#automatic-corefraction-auto).
+A share selected automatically never requires a restart, see [Automatic coreFraction (Auto)](#automatic-corefraction-auto).
 
 ### Placing VMs on nodes
 

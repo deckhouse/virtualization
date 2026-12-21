@@ -60,6 +60,7 @@ func SetupController(
 	if isMemoryHotplug || isCPUHotplug {
 		hotplugHandler := handler.NewHotplugHandler(
 			client,
+			mgr.GetAPIReader(),
 			service.NewOneShotMigrationService(client, recorder, commonvmop.HotplugResourcesPrefix),
 			inplaceresize.New(featuregates.Default(), client),
 			featuregates.Default(),

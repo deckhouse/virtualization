@@ -29,9 +29,16 @@ const (
 	VirtualMachineResource = "virtualmachines"
 )
 
-// CoreFractionAuto is the special spec.cpu.coreFraction value that delegates the
-// coreFraction to the Vertical VirtualMachine Autoscaler (EE).
-const CoreFractionAuto = "Auto"
+const (
+	CoreFractionAuto            = "Auto"
+	CoreFractionAutoPerformance = "AutoPerformance"
+	CoreFractionAutoEconomy     = "AutoEconomy"
+)
+
+// IsAutoCoreFraction reports whether the VM delegates its CPU request to the autoscaler.
+func IsAutoCoreFraction(value string) bool {
+	return value == CoreFractionAuto || value == CoreFractionAutoPerformance || value == CoreFractionAutoEconomy
+}
 
 // VirtualMachine describes the configuration and status of a virtual machine (VM).
 // For a running VM, parameter changes can only be applied after the VM is rebooted, except for the following parameters (they are applied on the fly):
@@ -204,14 +211,12 @@ type CPUSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	Cores int `json:"cores"`
 
-	// Guaranteed share of CPU that will be allocated to the VM. Specified as a percentage,
-	// or `Auto` to let the Vertical VirtualMachine Autoscaler (EE) manage it: the value
-	// recommended by the autoscaler is then published in
-	// `status.recommendedResources.cpu.coreFraction`, and the applied one in
-	// `status.resources.cpu.coreFraction`.
-	// The range of available values is defined in the VirtualMachineClass sizing policy.
+	// Set a fixed CPU percentage or select an automatic mode in EE.
+	// Auto follows CPU usage. AutoPerformance requests extra capacity.
+	// AutoEconomy requests less CPU for background jobs.
+	// The class limits the range. Automatic modes never select 100%.
 	// If not specified, the default value from the VirtualMachineClass will be used.
-	// +kubebuilder:validation:Pattern=`^(Auto|(100|[1-9][0-9]?)%)$`
+	// +kubebuilder:validation:Pattern=`^(Auto|AutoPerformance|AutoEconomy|(100|[1-9][0-9]?)%)$`
 	CoreFraction string `json:"coreFraction,omitempty"`
 }
 

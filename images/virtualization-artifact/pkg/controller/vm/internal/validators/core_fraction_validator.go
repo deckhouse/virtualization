@@ -19,7 +19,6 @@ package validators
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
@@ -32,14 +31,8 @@ import (
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 )
 
-// CoreFractionValidator guards the automatic CPU core fraction
-// (spec.cpu.coreFraction: "Auto"). It may only be used when the machinery that
-// drives it is available: the VerticalVirtualMachineAutoscaler feature (which
-// itself requires the vertical-pod-autoscaler module and a supported edition) and the
-// in-place CPU/memory resize feature (without it every autoscaling step would force
-// a restart). The controller gates on the same features, so rejecting "Auto" here
-// keeps a VM from opting into a mode nothing would act on. The same goes for a sizing
-// policy that leaves the autoscaler a single core fraction to pick from.
+// CoreFractionValidator checks the same prerequisites as the controller for all automatic modes.
+// Without in-place resizing each adjustment could require a restart.
 type CoreFractionValidator struct {
 	client      client.Client
 	featureGate featuregate.FeatureGate
@@ -58,14 +51,14 @@ func (v *CoreFractionValidator) ValidateUpdate(ctx context.Context, oldVM, newVM
 }
 
 func (v *CoreFractionValidator) validate(ctx context.Context, oldVM, newVM *v1alpha2.VirtualMachine) error {
-	if newVM.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if !v1alpha2.IsAutoCoreFraction(newVM.Spec.CPU.CoreFraction) {
 		return nil
 	}
 
-	// Ratchet: only guard the transition into "Auto". A VM already on "Auto" (e.g. the
-	// features were disabled after it opted in) must stay editable, so unrelated updates —
-	// memory, disks, restore flows — are not blocked by these gate checks.
-	if oldVM != nil && oldVM.Spec.CPU.CoreFraction == v1alpha2.CoreFractionAuto {
+	// Unrelated updates must work even when autoscaling becomes unavailable.
+	if oldVM != nil && oldVM.Spec.CPU.CoreFraction == newVM.Spec.CPU.CoreFraction &&
+		oldVM.Spec.CPU.Cores == newVM.Spec.CPU.Cores &&
+		oldVM.Spec.VirtualMachineClassName == newVM.Spec.VirtualMachineClassName {
 		return nil
 	}
 
@@ -73,20 +66,16 @@ func (v *CoreFractionValidator) validate(ctx context.Context, oldVM, newVM *v1al
 	// `defaultCoreFraction: Auto` puts it on every VM created without an explicit core
 	// fraction, so both messages point at where to set another value.
 	if !v.featureGate.Enabled(featuregates.VerticalVirtualMachineAutoscaler) {
-		return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q, set explicitly or inherited from the VirtualMachineClass default) is unavailable: vertical VirtualMachine autoscaling is disabled; it requires the vertical-pod-autoscaler module to be enabled and a supported module edition; set an explicit core fraction (spec.cpu.coreFraction) instead", v1alpha2.CoreFractionAuto)
+		return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q) is unavailable: automatic CPU share selection is disabled in this cluster or unavailable in this edition; set an explicit core fraction (spec.cpu.coreFraction) instead", newVM.Spec.CPU.CoreFraction)
 	}
 
 	if !v.featureGate.Enabled(featuregates.HotplugCPUAndMemoryWithInPlaceResize) {
-		return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q, set explicitly or inherited from the VirtualMachineClass default) requires the in-place CPU and memory resize feature to be enabled; set an explicit core fraction (spec.cpu.coreFraction) instead", v1alpha2.CoreFractionAuto)
+		return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q) requires the in-place CPU and memory resize feature to be enabled; set an explicit core fraction (spec.cpu.coreFraction) instead", newVM.Spec.CPU.CoreFraction)
 	}
 
 	return v.validateSizingPolicy(ctx, newVM)
 }
 
-// validateSizingPolicy rejects "Auto" when the sizing policy of the chosen
-// VirtualMachineClass leaves nothing to choose between. Autoscaling only ever picks
-// core fractions the policy lists, and 100% is not one of them (it makes the pod
-// Guaranteed), so a policy holding a single usable value would pin the VM to it forever.
 func (v *CoreFractionValidator) validateSizingPolicy(ctx context.Context, vm *v1alpha2.VirtualMachine) error {
 	class := &v1alpha2.VirtualMachineClass{}
 	if err := v.client.Get(ctx, types.NamespacedName{Name: vm.Spec.VirtualMachineClassName}, class); err != nil {
@@ -104,13 +93,13 @@ func (v *CoreFractionValidator) validateSizingPolicy(ctx context.Context, vm *v1
 		return nil
 	}
 
-	steps := sizingpolicy.AutoCoreFractionSteps(policy)
+	lo, hi := sizingpolicy.AutoCoreFractionRange(policy)
 
 	allowed := "no core fraction below 100%"
-	if len(steps) > 0 {
-		allowed = fmt.Sprintf("a single core fraction below 100%% (%s)", strings.Join(sizingpolicy.FormatCoreFractionValues(steps), ", "))
+	if lo == hi {
+		allowed = fmt.Sprintf("a single core fraction below 100%% (%d%%)", lo)
 	}
 
-	return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q, set explicitly or inherited from the VirtualMachineClass default) cannot be used with the VirtualMachineClass %q: its sizing policy for %d cores leaves %s, so there is nothing to scale between (100%% is never used automatically: it would make the virtual machine impossible to resize without a reboot); set an explicit core fraction (spec.cpu.coreFraction) instead",
-		v1alpha2.CoreFractionAuto, class.Name, vm.Spec.CPU.Cores, allowed)
+	return fmt.Errorf("automatic CPU core fraction (spec.cpu.coreFraction: %q) cannot be used with the VirtualMachineClass %q: its sizing policy for %d cores leaves %s, so there is nothing to scale between (100%% is never used automatically: it would make the virtual machine impossible to resize without a reboot); set an explicit core fraction (spec.cpu.coreFraction) instead",
+		vm.Spec.CPU.CoreFraction, class.Name, vm.Spec.CPU.Cores, allowed)
 }

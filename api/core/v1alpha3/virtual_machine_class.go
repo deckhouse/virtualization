@@ -132,11 +132,13 @@ type CpuDiscovery struct {
 type SizingPolicy struct {
 	// Memory sizing policy.
 	Memory *SizingPolicyMemory `json:"memory,omitempty"`
-	// Allowed values of the `coreFraction` parameter in percentages (e.g., "5%", "10%", "25%", "50%", "100%").
+	// Allowed percentages for manual selection. Automatic modes use all whole
+	// percentages between the minimum and maximum, up to 99%. Without a list
+	// the range is 1% to 99%. Automatic modes require at least two percentages in the range.
 	CoreFractions []CoreFractionValue `json:"coreFractions,omitempty"`
 	// A default `CoreFraction` value for a `VirtualMachine` if it is not provided:
 	// a percentage (e.g., "10%"), or `Auto` to hand the core fraction over to the
-	// Vertical VirtualMachine Autoscaler (EE). `Auto` is never an allowed value of
+	// platform (EE). `Auto` is never an allowed value of
 	// `coreFractions` — it is a mode, not a share of a CPU core.
 	DefaultCoreFraction *DefaultCoreFractionValue `json:"defaultCoreFraction,omitempty"`
 	// Allowed values of the `dedicatedCores` parameter.
@@ -155,7 +157,7 @@ type CoreFractionValue string
 // +kubebuilder:validation:Pattern=`^(Auto|(100|[1-9][0-9]?)%)$`
 type DefaultCoreFractionValue string
 
-// CoreFractionAuto hands the core fraction over to the Vertical VirtualMachine Autoscaler (EE).
+// CoreFractionAuto hands the core fraction over to DP (EE).
 const CoreFractionAuto DefaultCoreFractionValue = "Auto"
 
 type SizingPolicyMemory struct {

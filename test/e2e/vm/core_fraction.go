@@ -73,6 +73,36 @@ var _ = Describe("CoreFraction", label.EE(), func() {
 	})
 
 	Context("AutoCoreFraction", Label(precheck.HotplugInPlaceResizePrecheck), Label(precheck.PrecheckVerticalPodAutoscaler), func() {
+		It("keeps the VPA when switching automatic profiles", func() {
+			ctx := context.Background()
+
+			t.generateResources("vm-cpu-profiles", 1, v1alpha2.CoreFractionAutoPerformance)
+			Expect(f.CreateWithDeferredDeletion(ctx, t.VD, t.VM)).To(Succeed())
+			key := crclient.ObjectKeyFromObject(t.VM)
+			util.UntilVMAgentReady(ctx, key, framework.LongTimeout)
+			Expect(f.GenericClient().Get(ctx, key, t.VM)).To(Succeed())
+			t.untilVPAExists(ctx, framework.MiddleTimeout)
+			vpas := framework.GetClients().DynamicClient().Resource(vpaGVR()).Namespace(t.VM.Namespace)
+			name := commonvm.VerticalPodAutoscalerName(t.VM)
+			original, err := vpas.Get(ctx, name, metav1.GetOptions{})
+			Expect(err).NotTo(HaveOccurred())
+
+			for _, mode := range []string{v1alpha2.CoreFractionAutoEconomy, v1alpha2.CoreFractionAuto} {
+				t.patchCoreFraction(ctx, mode)
+				Eventually(func(g Gomega) {
+					g.Expect(f.GenericClient().Get(ctx, key, t.VM)).To(Succeed())
+					g.Expect(t.VM.Spec.CPU.CoreFraction).To(Equal(mode))
+					g.Expect(t.VM.Status.ObservedGeneration).To(Equal(t.VM.Generation))
+					g.Expect(sizingpolicy.RecommendedCoreFraction(t.VM)).NotTo(BeEmpty())
+					g.Expect(t.VM.Status.RestartAwaitingChanges).To(BeEmpty())
+
+					current, err := vpas.Get(ctx, name, metav1.GetOptions{})
+					g.Expect(err).NotTo(HaveOccurred())
+					g.Expect(current.GetUID()).To(Equal(original.GetUID()))
+				}).WithTimeout(framework.MiddleTimeout).WithPolling(time.Second).Should(Succeed())
+			}
+		})
+
 		It("should autoscale coreFraction from a pinned VPA recommendation", func() {
 			t.autoscaleCoreFractionViaRecommendation(1)
 		})

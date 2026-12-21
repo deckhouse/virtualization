@@ -207,9 +207,7 @@ func (h *SyncKvvmHandler) Handle(ctx context.Context, s state.VirtualMachineStat
 		allChanges      vmchange.SpecChanges
 		classChanged    bool
 	)
-	// A copy with "Auto" coreFraction resolved to its effective percentage, so change
-	// detection and quota math run on a concrete value. The original VM (and its
-	// persisted spec) is untouched — the user-facing coreFraction stays "Auto".
+	// Compare changes and check quotas using a percentage while preserving the requested mode.
 	resolved := resolveCoreFraction(current, class)
 
 	var cpuHeld bool
@@ -731,7 +729,7 @@ func MakeKVVMFromVMSpec(ctx context.Context, s state.VirtualMachineState) (*virt
 	if err != nil {
 		return nil, err
 	}
-	// Render KVVM from the effective coreFraction when the spec value is "Auto".
+	// Render the effective percentage for every automatic mode.
 	current = resolveCoreFraction(current, class)
 
 	if kvvm != nil {
@@ -1169,7 +1167,7 @@ func (h *SyncKvvmHandler) isVMUnschedulable(
 // longer stops the sync on a rejected CPU change.
 func holdPendingCPU(vm *v1alpha2.VirtualMachine, lastApplied *v1alpha2.VirtualMachineSpec, kvvmi *virtv1.VirtualMachineInstance) (*v1alpha2.VirtualMachine, bool) {
 	// No cores means the last applied spec is unknown: a valid one has at least one.
-	if lastApplied == nil || kvvmi == nil || lastApplied.CPU.Cores == 0 || lastApplied.CPU.CoreFraction == v1alpha2.CoreFractionAuto {
+	if lastApplied == nil || kvvmi == nil || lastApplied.CPU.Cores == 0 || v1alpha2.IsAutoCoreFraction(lastApplied.CPU.CoreFraction) {
 		return vm, false
 	}
 
@@ -1196,10 +1194,9 @@ func coreFractionOrDefault(coreFraction string) string {
 	return coreFraction
 }
 
-// autoscaledChanges reports whether the autoscaler alone changed the virtual machine: its core
-// fraction is "Auto" and the core fraction is all that changed.
+// autoscaledChanges reports whether the VM uses automatic sizing and only the share can change.
 func autoscaledChanges(vm *v1alpha2.VirtualMachine, changes *vmchange.SpecChanges) bool {
-	if vm.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if !v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		return false
 	}
 
@@ -1273,13 +1270,10 @@ func hasHotplugComputeApplyImmediateChange(changes vmchange.SpecChanges) bool {
 	return false
 }
 
-// resolveCoreFraction returns vm unchanged unless spec.cpu.coreFraction is "Auto",
-// in which case it returns a copy whose coreFraction is the effective value
-// (status.recommendedResources.cpu.coreFraction, or the autoscaling seed until the autoscaler
-// sets it). This keeps KVVM rendering, change detection and quota math on a concrete
-// percentage while the user-facing spec stays "Auto".
+// resolveCoreFraction substitutes the effective percentage on a copy for automatic modes.
+// An explicit percentage needs no conversion.
 func resolveCoreFraction(vm *v1alpha2.VirtualMachine, class *v1alpha2.VirtualMachineClass) *v1alpha2.VirtualMachine {
-	if vm.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if !v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		return vm
 	}
 

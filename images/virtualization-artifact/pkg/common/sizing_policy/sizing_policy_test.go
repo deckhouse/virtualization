@@ -116,28 +116,6 @@ var _ = Describe("NeededCoreFraction", func() {
 	})
 })
 
-var _ = Describe("QuantizeCoreFractionUp", func() {
-	It("returns the input unchanged when no values are allowed", func() {
-		Expect(QuantizeCoreFractionUp(37, nil)).To(Equal(37))
-	})
-
-	It("snaps up to the smallest allowed value >= raw", func() {
-		Expect(QuantizeCoreFractionUp(35, fractions(25, 50, 75, 99))).To(Equal(50))
-	})
-
-	It("keeps an exact match", func() {
-		Expect(QuantizeCoreFractionUp(50, fractions(25, 50, 75))).To(Equal(50))
-	})
-
-	It("returns the max when raw exceeds every allowed value", func() {
-		Expect(QuantizeCoreFractionUp(80, fractions(25, 50))).To(Equal(50))
-	})
-
-	It("works with unsorted input", func() {
-		Expect(QuantizeCoreFractionUp(30, fractions(99, 25, 75, 50))).To(Equal(50))
-	})
-})
-
 var _ = Describe("MaxAllowedCoreFraction", func() {
 	It("returns 100 when the class is nil", func() {
 		Expect(MaxAllowedCoreFraction(nil, 4)).To(Equal(MaxCoreFraction))
@@ -156,41 +134,17 @@ var _ = Describe("MaxAllowedCoreFraction", func() {
 	})
 })
 
-var _ = Describe("AutoCoreFractions", func() {
-	It("falls back to the default grid when the class is nil", func() {
-		Expect(AutoCoreFractions(nil, 4)).To(Equal(DefaultAutoCoreFractionSteps))
-	})
-
-	It("falls back to the default grid when no range matches", func() {
-		Expect(AutoCoreFractions(classWith(2, 25, 50), 4)).To(Equal(DefaultAutoCoreFractionSteps))
-	})
-
-	It("falls back to the default grid when the matching policy lists no fractions", func() {
-		Expect(AutoCoreFractions(classWith(8), 4)).To(Equal(DefaultAutoCoreFractionSteps))
-	})
-
-	It("does not alias the default grid", func() {
-		steps := AutoCoreFractions(nil, 4)
-		steps[0] = 42
-
-		Expect(DefaultAutoCoreFractionSteps[0]).To(Equal(v1alpha2.CoreFractionValue(5)))
-	})
-
-	It("returns the steps sorted, with 100% dropped", func() {
-		Expect(AutoCoreFractions(classWith(8, 100, 25, 75, 50), 4)).To(Equal(fractions(25, 50, 75)))
-	})
-
-	It("leaves no step for a policy offering only 100%", func() {
-		Expect(AutoCoreFractions(classWith(8, 100), 4)).To(BeEmpty())
-	})
-
-	It("keeps 99% and drops 100% when both are allowed", func() {
-		Expect(AutoCoreFractions(classWith(8, 99, 100), 4)).To(Equal(fractions(99)))
-	})
-
-	It("deduplicates repeated fractions", func() {
-		Expect(AutoCoreFractions(classWith(8, 25, 25, 50), 4)).To(Equal(fractions(25, 50)))
-	})
+var _ = Describe("BoundAutoCoreFraction", func() {
+	DescribeTable("uses the full interval", func(values []v1alpha2.CoreFractionValue, raw, want int) {
+		Expect(BoundAutoCoreFraction(&v1alpha2.SizingPolicy{CoreFractions: values}, raw)).To(Equal(want))
+	},
+		Entry("no list", fractions(), 1, 1),
+		Entry("between endpoints", fractions(50, 10, 10), 31, 31),
+		Entry("below the minimum", fractions(25, 75), 1, 25),
+		Entry("above the maximum", fractions(25, 75), 98, 75),
+		Entry("100 percent ceiling", fractions(50, 100), 100, 99),
+		Entry("unavailable range", fractions(100), 42, 42),
+	)
 })
 
 var _ = Describe("CanAutoscaleCoreFraction", func() {
@@ -214,8 +168,9 @@ var _ = Describe("CanAutoscaleCoreFraction", func() {
 		Expect(CanAutoscaleCoreFraction(policyWith(50))).To(BeFalse())
 	})
 
-	It("rejects a policy whose only alternative is the dropped 100%", func() {
-		Expect(CanAutoscaleCoreFraction(policyWith(50, 100))).To(BeFalse())
+	It("allows a range up to 99%", func() {
+		Expect(CanAutoscaleCoreFraction(policyWith(50, 100))).To(BeTrue())
+		Expect(CanAutoscaleCoreFraction(policyWith(99, 100))).To(BeFalse())
 	})
 
 	It("rejects a policy offering only 100%", func() {
@@ -229,14 +184,18 @@ var _ = Describe("SeedAutoCoreFraction", func() {
 		Expect(SeedAutoCoreFraction(nil, 4)).To(Equal(SeedAutoCoreFractionTarget))
 	})
 
+	It("bounds a new VM by both endpoints", func() {
+		Expect(SeedAutoCoreFraction(classWith(8, 20, 80), 4)).To(Equal(20))
+		Expect(SeedAutoCoreFraction(classWith(8, 5, 8), 4)).To(Equal(8))
+	})
+
 	It("returns the step closest to the seed target", func() {
-		// Steps [25,50,75] (100% is dropped); 25 is the closest to 10.
+		// The range starts at 25%.
 		Expect(SeedAutoCoreFraction(classWith(8, 100, 25, 75, 50), 4)).To(Equal(25))
 	})
 
-	It("prefers the lower step on a tie", func() {
-		// Steps [5,15]; both are 5 away from 10, so the VM starts small.
-		Expect(SeedAutoCoreFraction(classWith(8, 5, 15), 4)).To(Equal(5))
+	It("starts between the endpoints", func() {
+		Expect(SeedAutoCoreFraction(classWith(8, 5, 15), 4)).To(Equal(10))
 	})
 
 	It("falls back to the seed target when the policy leaves no step", func() {
@@ -256,6 +215,21 @@ var _ = Describe("EffectiveCoreFraction", func() {
 		return vm
 	}
 
+	DescribeTable("chooses the first share before receiving a recommendation", func(phase v1alpha2.MachinePhase, cores int, share, want string) {
+		vm := autoVM(4, "")
+		vm.Status.Phase = phase
+		vm.Status.Resources.CPU = v1alpha2.CPUStatus{Cores: cores, CoreFraction: share}
+		Expect(EffectiveCoreFraction(vm, classWith(8, 20, 80))).To(Equal(want))
+	},
+		Entry("running", v1alpha2.MachineRunning, 4, "30%", "30%"),
+		Entry("live migration", v1alpha2.MachineMigrating, 4, "30%", "30%"),
+		Entry("lower bound", v1alpha2.MachineRunning, 4, "5%", "20%"),
+		Entry("upper bound", v1alpha2.MachineRunning, 4, "90%", "80%"),
+		Entry("restart from dedicated share", v1alpha2.MachineRunning, 4, "100%", "20%"),
+		Entry("new VM", v1alpha2.MachinePending, 4, "30%", "20%"),
+		Entry("changed core count", v1alpha2.MachineRunning, 2, "30%", "20%"),
+		Entry("missing", v1alpha2.MachineRunning, 4, "", "20%"),
+	)
 	It("returns the spec value verbatim when not auto", func() {
 		vm := &v1alpha2.VirtualMachine{Spec: v1alpha2.VirtualMachineSpec{CPU: v1alpha2.CPUSpec{Cores: 4, CoreFraction: "50%"}}}
 		Expect(EffectiveCoreFraction(vm, nil)).To(Equal("50%"))
@@ -270,8 +244,8 @@ var _ = Describe("EffectiveCoreFraction", func() {
 		Expect(EffectiveCoreFraction(autoVM(4, ""), classWith(8, 25, 75, 50))).To(Equal("25%"))
 	})
 
-	It("falls back to the default-grid seed when auto with no policy", func() {
-		Expect(EffectiveCoreFraction(autoVM(4, ""), nil)).To(Equal("10%"))
+	It("starts at 10% for eight cores without a policy", func() {
+		Expect(EffectiveCoreFraction(autoVM(8, ""), nil)).To(Equal("10%"))
 	})
 })
 

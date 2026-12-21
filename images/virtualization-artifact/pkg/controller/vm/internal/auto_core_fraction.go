@@ -53,14 +53,8 @@ import (
 
 const nameAutoCoreFractionHandler = "AutoCoreFractionHandler"
 
-// AutoCoreFractionHandler drives the coreFraction of VMs opted into vertical
-// autoscaling (spec.cpu.coreFraction == "Auto"). It owns one VPA per such VM, named
-// after the VM UID (updateMode Off, so the recommender never evicts the pod), seeds
-// status.recommendedResources.cpu.coreFraction on first sight, and moves it to the value derived
-// from the VPA recommendation. SyncKvvm resolves "Auto" to that number and applies it in
-// place. There is no cross-VM orchestration: a VM that leaves the recommended range
-// is moved, up or down. Such a VM also carries the CoreFractionAutoscaling condition,
-// which reports whether the platform still drives its core fraction.
+// AutoCoreFractionHandler selects a share for each VM in an automatic mode.
+// Its VPA only recommends resources. SyncKvvm applies the resulting percentage.
 type AutoCoreFractionHandler struct {
 	client         client.Client
 	recorder       eventrecord.EventRecorderLogger
@@ -119,7 +113,7 @@ func (h *AutoCoreFractionHandler) Handle(ctx context.Context, s state.VirtualMac
 	// Autoscaling is opt-in per VM. When off, drop the VPA and retract the driven value;
 	// a VM that was never autoscaled carries none, so skip to avoid a delete per reconcile.
 	// Such a VM carries no condition either — the deferred call above removes it.
-	if vm.Spec.CPU.CoreFraction != v1alpha2.CoreFractionAuto {
+	if !v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) {
 		if sizingpolicy.RecommendedCoreFraction(vm) == "" {
 			return reconcile.Result{}, nil
 		}
@@ -177,10 +171,8 @@ func (h *AutoCoreFractionHandler) Handle(ctx context.Context, s state.VirtualMac
 		return reconcile.Result{}, nil
 	}
 
-	// The webhook rejects "Auto" against a policy with fewer than two steps, but the class
-	// lives its own life: an administrator may narrow the policy under a running VM. We do
-	// not forbid that — VMs of the class that use an explicit fraction are unaffected — so
-	// the VM sorts it out for itself: it keeps its current core fraction and reports why.
+	// An administrator can narrow the class after admission. Keep the current share
+	// and explain why automatic changes have stopped.
 	policy := sizingpolicy.MatchSizingPolicy(class, vm.Spec.CPU.Cores)
 	if policy != nil && !sizingpolicy.CanAutoscaleCoreFraction(policy) {
 		if err := h.deleteVPA(ctx, vm); err != nil {
@@ -198,16 +190,22 @@ func (h *AutoCoreFractionHandler) Handle(ctx context.Context, s state.VirtualMac
 		return reconcile.Result{}, err
 	}
 
-	// Until the recommender has something to say, the VM runs on the seed: a low Burstable
-	// value it can climb from.
+	// Keep the initial share until the recommender has data.
 	cb.Status(metav1.ConditionTrue).
 		Reason(vmcondition.ReasonWaitingForRecommendation).
 		Message(waitingForRecommendationMessage)
 
 	current := sizingpolicy.RecommendedCoreFraction(vm)
 	if current == "" {
-		sizingpolicy.SetRecommendedCoreFraction(vm, fmt.Sprintf("%d%%", sizingpolicy.SeedAutoCoreFraction(class, vm.Spec.CPU.Cores)))
+		sizingpolicy.SetRecommendedCoreFraction(vm, sizingpolicy.EffectiveCoreFraction(vm, class))
 		return reconcile.Result{}, nil
+	}
+
+	if fraction, err := sizingpolicy.ParsePercent(current); err == nil {
+		if bounded := sizingpolicy.BoundAutoCoreFraction(policy, fraction); bounded != fraction {
+			sizingpolicy.SetRecommendedCoreFraction(vm, fmt.Sprintf("%d%%", bounded))
+			return reconcile.Result{}, nil
+		}
 	}
 
 	vpaObj := &vpav1.VerticalPodAutoscaler{}
@@ -320,7 +318,7 @@ func (h *AutoCoreFractionHandler) deleteVPA(ctx context.Context, vm *v1alpha2.Vi
 // autoscaled reports whether the VM may own a VPA: either it is opted into autoscaling
 // right now, or it still carries the value the autoscaler drove before it opted out.
 func autoscaled(vm *v1alpha2.VirtualMachine) bool {
-	return vm.Spec.CPU.CoreFraction == v1alpha2.CoreFractionAuto || sizingpolicy.RecommendedCoreFraction(vm) != ""
+	return v1alpha2.IsAutoCoreFraction(vm.Spec.CPU.CoreFraction) || sizingpolicy.RecommendedCoreFraction(vm) != ""
 }
 
 // waitingForRecommendationMessage covers every reason the autoscaler has nothing to act on
@@ -341,7 +339,7 @@ func unavailableMessage(cause, advice string) string {
 // to choose between, and points at the administrator: the policy is theirs to widen.
 func noStepsMessage(class *v1alpha2.VirtualMachineClass, policy *v1alpha2.SizingPolicy) string {
 	allows := "allows no core fraction below 100%"
-	if len(sizingpolicy.AutoCoreFractionSteps(policy)) > 0 {
+	if lo, hi := sizingpolicy.AutoCoreFractionRange(policy); lo == hi {
 		allows = "allows a single core fraction below 100%"
 	}
 

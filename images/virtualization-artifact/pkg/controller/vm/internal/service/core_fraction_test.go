@@ -58,6 +58,25 @@ func classWithFractions(max int, fractions ...int) *v1alpha2.VirtualMachineClass
 var _ = Describe("CoreFractionService", func() {
 	s := NewCoreFractionService()
 
+	DescribeTable("applies profile thresholds inside a sparse class", func(mode, current string, rec Recommendation, want int) {
+		machine := vm(4, current)
+		machine.Spec.CPU.CoreFraction = mode
+		decision, err := s.Calculate(machine, classWithFractions(8, 10, 50), rec)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(decision.DesiredCoreFraction).To(Equal(want))
+	},
+		Entry("normal", v1alpha2.CoreFractionAuto, "10%", Recommendation{1200, 1000, 1600}, 30),
+		Entry("performance grows before the lower bound", v1alpha2.CoreFractionAutoPerformance, "25%", Recommendation{1200, 1000, 1600}, 45),
+		Entry("performance holds at target", v1alpha2.CoreFractionAutoPerformance, "30%", Recommendation{1200, 1000, 1600}, 30),
+		Entry("performance holds at scaled upper bound", v1alpha2.CoreFractionAutoPerformance, "45%", Recommendation{1000, 800, 1200}, 45),
+		Entry("performance shrinks", v1alpha2.CoreFractionAutoPerformance, "50%", Recommendation{1000, 800, 1200}, 38),
+		Entry("economy waits", v1alpha2.CoreFractionAutoEconomy, "10%", Recommendation{1200, 800, 1600}, 10),
+		Entry("economy grows past a fractional threshold", v1alpha2.CoreFractionAutoEconomy, "10%", Recommendation{1201, 801, 1600}, 16),
+		Entry("economy shrinks", v1alpha2.CoreFractionAutoEconomy, "40%", Recommendation{1200, 1000, 1600}, 15),
+		Entry("incomplete", v1alpha2.CoreFractionAutoPerformance, "10%", Recommendation{1200, 0, 1600}, 10),
+		Entry("unordered", v1alpha2.CoreFractionAutoEconomy, "40%", Recommendation{1200, 1400, 1600}, 40),
+	)
+
 	Context("anti-flapping via the recommended range", func() {
 		It("holds still while the current request is within [LowerBound, UpperBound]", func() {
 			// current 50% -> 2000m, inside [1600, 2400]; the target is ignored.
@@ -75,11 +94,10 @@ var _ = Describe("CoreFractionService", func() {
 	})
 
 	Context("scaling up when below the lower bound", func() {
-		It("snaps up to the default grid step without a policy", func() {
-			// current 10% -> 400m < 1000 lower; target 1370m -> ceil(1370/40)=35% -> grid 40%.
+		It("rounds up to a whole percent without a policy", func() {
 			d, err := s.Calculate(vm(4, "10%"), nil, Recommendation{TargetMilli: 1370, LowerMilli: 1000, UpperMilli: 2000})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(40))
+			Expect(d.DesiredCoreFraction).To(Equal(35))
 			Expect(d.Direction).To(Equal(DirectionUp))
 		})
 
@@ -91,18 +109,16 @@ var _ = Describe("CoreFractionService", func() {
 			Expect(d.Direction).To(Equal(DirectionUp))
 		})
 
-		It("snaps the raw fraction up to the nearest allowed policy value", func() {
+		It("uses a percentage between listed values", func() {
 			class := classWithFractions(8, 25, 50, 75, 100)
-			// current 25% -> 1000m < 1600 lower; target 1370m -> raw 35% -> allowed 50%.
 			d, err := s.Calculate(vm(4, "25%"), class, Recommendation{TargetMilli: 1370, LowerMilli: 1600, UpperMilli: 2400})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(50))
+			Expect(d.DesiredCoreFraction).To(Equal(35))
 			Expect(d.Direction).To(Equal(DirectionUp))
 		})
 
 		It("holds at the largest allowed value when the target exceeds it", func() {
 			class := classWithFractions(8, 25, 50)
-			// current 25% -> 1000m < 1600 lower; target 3000m -> raw 75% -> capped at the max allowed 50%.
 			d, err := s.Calculate(vm(4, "25%"), class, Recommendation{TargetMilli: 3000, LowerMilli: 1600, UpperMilli: 2400})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(d.DesiredCoreFraction).To(Equal(50))
@@ -111,15 +127,14 @@ var _ = Describe("CoreFractionService", func() {
 
 		It("never picks a policy's 100%, holding at the step below it", func() {
 			class := classWithFractions(8, 25, 50, 100)
-			// current 25% -> 1000m < 1600 lower; target 8000m -> raw 99%; 100% is dropped
-			// from the steps, so the top the autoscaler may reach is the policy's 50%.
+			// The range extends to 99% even when only 100% is listed above 50%.
 			d, err := s.Calculate(vm(4, "25%"), class, Recommendation{TargetMilli: 8000, LowerMilli: 1600, UpperMilli: 2400})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(50))
+			Expect(d.DesiredCoreFraction).To(Equal(99))
 			Expect(d.Direction).To(Equal(DirectionUp))
 		})
 
-		It("reaches 99% only when the policy lists it", func() {
+		It("also reaches an explicit 99%", func() {
 			class := classWithFractions(8, 25, 50, 99, 100)
 			// current 25% -> 1000m < 1600 lower; target 8000m -> raw 99% -> the policy's 99%.
 			d, err := s.Calculate(vm(4, "25%"), class, Recommendation{TargetMilli: 8000, LowerMilli: 1600, UpperMilli: 2400})
@@ -130,34 +145,30 @@ var _ = Describe("CoreFractionService", func() {
 
 		It("ignores a policy whose cores range does not match", func() {
 			class := classWithFractions(2, 25, 50) // VM has 4 cores, out of range.
-			// raw 35% falls through to the default grid -> 40%.
 			d, err := s.Calculate(vm(4, "25%"), class, Recommendation{TargetMilli: 1370, LowerMilli: 1600, UpperMilli: 2400})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(40))
+			Expect(d.DesiredCoreFraction).To(Equal(35))
 		})
 	})
 
 	Context("scaling down when above the upper bound", func() {
 		It("moves to the target below the current value", func() {
-			// current 90% -> 3600m > 2000 upper; target 1400m -> raw 35% -> grid 40%.
 			d, err := s.Calculate(vm(4, "90%"), nil, Recommendation{TargetMilli: 1400, LowerMilli: 1000, UpperMilli: 2000})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(40))
+			Expect(d.DesiredCoreFraction).To(Equal(35))
 			Expect(d.Direction).To(Equal(DirectionDown))
 		})
 
-		It("clamps a tiny target up to the lowest grid step", func() {
-			// current 50% -> 2000m > 100 upper; target 1m -> raw 1% -> lowest grid step 5%.
+		It("rounds a tiny target up to one percent", func() {
 			d, err := s.Calculate(vm(4, "50%"), nil, Recommendation{TargetMilli: 1, LowerMilli: 40, UpperMilli: 100})
 			Expect(err).ToNot(HaveOccurred())
-			Expect(d.DesiredCoreFraction).To(Equal(5))
+			Expect(d.DesiredCoreFraction).To(Equal(1))
 			Expect(d.Direction).To(Equal(DirectionDown))
 		})
 	})
 
 	Context("edge cases", func() {
 		It("falls back to the autoscaling seed when the desired value is empty", func() {
-			// No policy -> default-grid seed of 10% -> 400m, inside [300, 500] -> no move.
 			d, err := s.Calculate(vm(4, ""), nil, Recommendation{TargetMilli: 400, LowerMilli: 300, UpperMilli: 500})
 			Expect(err).ToNot(HaveOccurred())
 			Expect(d.CurrentCoreFraction).To(Equal(10))
