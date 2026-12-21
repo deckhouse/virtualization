@@ -120,6 +120,7 @@ import:
   includePaths:
   - '*.fd'
   - '*.bin'
+  - License.txt
   - '*.efi'
   - '*.iso'
 - image: {{ .ModuleNamePrefix }}edk2

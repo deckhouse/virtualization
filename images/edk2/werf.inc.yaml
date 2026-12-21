@@ -9,10 +9,15 @@ from: {{ index $.Images "builder/src" }}
 git:
 - add: {{ .ModuleDir }}/images/{{ .ImageName }}
   to: /src
-  includePaths: build.sh
+  includePaths:
+  - build.sh
+  - enroll.py
+  - red-soft-ca.pem
   stageDependencies:
     install:
       - build.sh
+      - enroll.py
+      - red-soft-ca.pem
 - add: {{ .ModuleDir }}/images/{{ .ImageName }}/logo
   to: /src
   includePaths: Logo.bmp
@@ -37,9 +42,11 @@ git:
   to: /src/FIRMWARE
   includePaths:
   - '*.bin'
+  - License.txt
   stageDependencies:
     install:
       - '*.bin'
+      - License.txt
 secrets:
 - id: SOURCE_REPO
   value: {{ .PACKAGE_CLONE_REPO }}
@@ -56,6 +63,12 @@ shell:
     git clone $(cat /run/secrets/SOURCE_REPO)/tianocore/edk2-platforms.git
 
     git clone --depth=1 --branch {{ .Firmware.acpica }} "$(cat /run/secrets/SOURCE_REPO)/open-acpica/acpica.git" acpica
+
+    # Import only the public Microsoft certificates from virt-firmware.
+    git clone --depth=1 --branch v26.12 "$(cat /run/secrets/SOURCE_REPO)/kraxel/virt-firmware.git" virt-firmware
+    test "$(git -C virt-firmware rev-parse HEAD)" = f1bf298bcc323a6548151b0b12de88aa6cf4ea41 || exit 1
+    cp -R virt-firmware/virt/firmware/certs/microsoft.com secureboot-certs
+    cp red-soft-ca.pem secureboot-certs/
 
     cd {{ $gitRepoName }}-{{ $version }}
 
@@ -98,6 +111,8 @@ import:
   - FIRMWARE
   - Logo.bmp
   - build.sh
+  - enroll.py
+  - secureboot-certs
 shell:
   beforeInstall:
   - pm install python nasm util-linux-devel dosfstools mtools xorriso bison flex m4 bc perl git make binutils coreutils gawk

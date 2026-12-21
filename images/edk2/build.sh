@@ -118,9 +118,9 @@ OVMF_4M_FLAGS="${CC_FLAGS} -D FD_SIZE_4MB=TRUE -D NETWORK_TLS_ENABLE=TRUE -D NET
 OVMF_SB_FLAGS="${OVMF_SB_FLAGS} -D SECURE_BOOT_ENABLE=TRUE"
 OVMF_SB_FLAGS="${OVMF_SB_FLAGS} -D SMM_REQUIRE=TRUE"
 OVMF_SB_FLAGS="${OVMF_SB_FLAGS} -D EXCLUDE_SHELL_FROM_FD=TRUE -D BUILD_SHELL=FALSE"
-# Disable Warm Reset on Memory Type Information change (needed for non-persistent NVRAM)
-# Disable Warm Reset - NOT NEEDED: instead Persistent=true is set in kvbuilder/kvvm.go for EFIWithSecureBoot
-# OVMF_SB_FLAGS="${OVMF_SB_FLAGS} --pcd gEfiMdeModulePkgTokenSpaceGuid.PcdResetOnMemoryTypeInformationChange=FALSE"
+# With 16 possible vCPUs, OVMF uses 162 ACPI NVS pages and reserves 25% extra.
+# Start with that reserve to avoid a warm reset before the first boot.
+OVMF_SB_FLAGS="${OVMF_SB_FLAGS} --pcd gEmbeddedTokenSpaceGuid.PcdMemoryTypeEfiACPIMemoryNVS=202"
 # Support up to 256 CPUs for SMM (8 sockets * 32 cores)
 OVMF_SB_FLAGS="${OVMF_SB_FLAGS} --pcd gUefiCpuPkgTokenSpaceGuid.PcdCpuMaxLogicalProcessorNumber=256"
 # Increase TSEG (SMRAM) from 8MB to 32MB for 256 CPUs (256 * 16KB stack = 4MB + overhead)
@@ -206,20 +206,10 @@ build_shell() {
 
 
 enroll() {
-  virt-fw-vars --input  $FIRMWARE/OVMF_VARS.fd \
-              --output  $FIRMWARE/OVMF_VARS.secboot.fd \
-              --set-dbx $FIRMWARE/DBXUpdate-20230509.x64.bin \
-              --secure-boot 
-
-  virt-fw-vars --input  $FIRMWARE/OVMF.inteltdx.fd \
-              --output  $FIRMWARE/OVMF.inteltdx.secboot.fd \
-              --set-dbx $FIRMWARE/DBXUpdate-20230509.x64.bin \
-              --secure-boot 
-}
-
-no_enroll() {
-  cp -p $FIRMWARE/OVMF_VARS.fd $FIRMWARE/OVMF_VARS.secboot.fd
-  cp -p $FIRMWARE/OVMF.inteltdx.fd $FIRMWARE/OVMF.inteltdx.secboot.fd  
+  python3 /enroll.py /secureboot-certs \
+    "$FIRMWARE/DBXUpdate-20261102.x64.bin" \
+    "$FIRMWARE/OVMF_VARS.fd" "$FIRMWARE/OVMF_VARS.secboot.fd"
+  cp -p "$FIRMWARE/OVMF.inteltdx.fd" "$FIRMWARE/OVMF.inteltdx.secboot.fd"
 }
 
 build_ovmf
@@ -228,4 +218,4 @@ build_ovmf_amdsev
 build_shell
 
 build_iso $FIRMWARE
-no_enroll
+enroll

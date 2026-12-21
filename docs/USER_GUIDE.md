@@ -1531,11 +1531,30 @@ spec:
 ```
 
 {{< alert level="info" >}}
-For modern Linux distributions, choose `bootloader: EFI`, and for Windows, choose `bootloader: EFI` or `bootloader: EFIWithSecureBoot`.
+To boot Windows or Linux in UEFI mode, select `EFI` or `EFIWithSecureBoot`. For `EFIWithSecureBoot`, use an x86-64 image that supports UEFI Secure Boot. Check the image documentation for Secure Boot support. If you build your own image, keep the signed boot files from the distribution.
 {{< /alert >}}
 
 {{< alert level="warning" >}}
 `EFIWithSecureBoot` needs a persistent volume for the Secure Boot state, and creating it needs a default StorageClass in the cluster. If there's none, the virtual machine doesn't start and stays in the `Pending` state, and its status says that the default StorageClass isn't found. As soon as a default StorageClass appears, the machine starts automatically.
+{{< /alert >}}
+
+With `EFIWithSecureBoot`, the firmware checks the bootloader signature from the first boot after the module creates the UEFI variable store. This applies to new VMs and to existing VMs if the module recreates the store. The firmware rejects unsigned bootloaders and bootloaders with revoked or untrusted signatures.
+
+Module updates preserve the keys and signature databases in an existing UEFI variable store. If the databases were empty, they remain empty and signature verification stays disabled.
+
+On the first start of a VM with `EFIWithSecureBoot` and more than 16 vCPUs, the firmware may restart the VM once before the OS boots. This lets the firmware adjust the amount of memory it reserves for virtual CPU data.
+
+{{< alert level="warning" >}}
+With Secure Boot enabled, Linux can start without a third-party driver. If the kernel requires a trusted signature, it rejects unsigned modules and modules signed with an unknown key.
+
+If you use DKMS, follow the instructions for your distribution to check the module signature. If DKMS signs the module with a Machine Owner Key (MOK), the kernel must trust that key. On systems with `shim` and MokManager, enroll the public certificate in the VM as follows:
+
+1. In the guest OS, run `sudo mokutil --import <path-to-certificate.der>` and set a one-time password. Record the certificate fingerprint from `sudo mokutil --list-new`.
+1. Open the **VNC** tab on the VM page and reboot the guest OS. When MokManager prompts you, press any key and select `Enroll MOK`.
+1. Check the certificate fingerprint. If it matches, enter the one-time password to enroll the key and select `Reboot`.
+1. After startup, run `sudo mokutil --test-key <path-to-certificate.der>`. Run `sudo modprobe <module-name>` to check that the driver loads.
+
+If the menu does not appear, check that the EFI system partition contains MokManager (`mmx64.efi` on x86-64) alongside `shim`.
 {{< /alert >}}
 
 The `enableParavirtualization` parameter controls the use of the `virtio` bus for attaching the virtual devices of the VM. A change to this parameter takes effect only after the VM restarts.
