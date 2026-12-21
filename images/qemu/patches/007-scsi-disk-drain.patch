@@ -1,0 +1,356 @@
+From: Denis V. Lunev <den@openvz.org>
+Source: https://patchew.org/QEMU/20261026174220.674460-1-den@openvz.org/
+Backport: 1-3 of 5 for QEMU v10.2.4
+Signed-off-by: Denis V. Lunev <den@openvz.org>
+
+diff --git a/hw/scsi/scsi-disk.c b/hw/scsi/scsi-disk.c
+index b4782c62..0794b86e 100644
+--- a/hw/scsi/scsi-disk.c
++++ b/hw/scsi/scsi-disk.c
+@@ -1734,70 +1734,134 @@ static inline bool check_lba_range(SCSIDiskState *s,
+             sector_num + nb_sectors <= s->qdev.max_lba + 1);
+ }
+
+-typedef struct UnmapCBData {
++typedef struct SCSIDiskCoAIOCB SCSIDiskCoAIOCB;
++
++typedef int coroutine_fn SCSIDiskCoFunc(SCSIDiskCoAIOCB *iocb);
++
++struct SCSIDiskCoAIOCB {
++    BlockAIOCB common;
+     SCSIDiskReq *r;
+-    uint8_t *inbuf;
+-    int count;
+-} UnmapCBData;
++    SCSIDiskCoFunc *fn;
++    int ret;
++    bool canceled;
++};
+
+-static void scsi_unmap_complete(void *opaque, int ret);
++static void scsi_disk_co_aio_cancel(BlockAIOCB *acb)
++{
++    SCSIDiskCoAIOCB *iocb = container_of(acb, SCSIDiskCoAIOCB, common);
+
+-static void scsi_unmap_complete_noio(UnmapCBData *data, int ret)
++    iocb->canceled = true;
++}
++
++static const AIOCBInfo scsi_disk_co_aiocb_info = {
++    .aiocb_size         = sizeof(SCSIDiskCoAIOCB),
++    .cancel_async       = scsi_disk_co_aio_cancel,
++};
++
++static void scsi_disk_co_aio_bh(void *opaque)
+ {
+-    SCSIDiskReq *r = data->r;
+-    SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, r->req.dev);
++    SCSIDiskCoAIOCB *iocb = opaque;
++    BlockBackend *blk = iocb->r->req.dev->conf.blk;
+
+-    assert(r->req.aiocb == NULL);
++    iocb->common.cb(iocb->common.opaque, iocb->ret);
++    qemu_aio_unref(iocb);
+
+-    if (data->count > 0) {
+-        uint64_t sector_num = ldq_be_p(&data->inbuf[0]);
+-        uint32_t nb_sectors = ldl_be_p(&data->inbuf[8]) & 0xffffffffULL;
+-        r->sector = sector_num * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
+-        r->sector_count = nb_sectors * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
++    /* Paired with blk_co_start_request in scsi_disk_co_aio_entry() */
++    blk_end_request(blk);
++}
+
+-        if (!check_lba_range(s, sector_num, nb_sectors)) {
+-            block_acct_invalid(blk_get_stats(s->qdev.conf.blk),
+-                               BLOCK_ACCT_UNMAP);
+-            scsi_check_condition(r, SENSE_CODE(LBA_OUT_OF_RANGE));
+-            goto done;
+-        }
++static void coroutine_fn scsi_disk_co_aio_entry(void *opaque)
++{
++    SCSIDiskCoAIOCB *iocb = opaque;
+
+-        block_acct_start(blk_get_stats(s->qdev.conf.blk), &r->acct,
+-                         r->sector_count * BDRV_SECTOR_SIZE,
+-                         BLOCK_ACCT_UNMAP);
++    /* Paired with blk_end_request in scsi_disk_co_aio_bh() */
++    blk_co_start_request(iocb->r->req.dev->conf.blk);
++    iocb->ret = iocb->fn(iocb);
++    aio_bh_schedule_oneshot(qemu_get_current_aio_context(),
++                            scsi_disk_co_aio_bh, iocb);
++}
+
+-        r->req.aiocb = blk_aio_pdiscard(s->qdev.conf.blk,
+-                                        r->sector * BDRV_SECTOR_SIZE,
+-                                        r->sector_count * BDRV_SECTOR_SIZE,
+-                                        scsi_unmap_complete, data);
+-        data->count--;
+-        data->inbuf += 16;
+-        return;
+-    }
++static void scsi_disk_co_aio_complete(void *opaque, int ret)
++{
++    SCSIDiskReq *r = opaque;
+
+-    scsi_req_complete(&r->req, GOOD);
++    assert(r->req.ctx == qemu_get_current_aio_context());
++    assert(r->req.aiocb != NULL);
++    r->req.aiocb = NULL;
+
+-done:
++    if (!scsi_disk_req_check_error(r, ret, true)) {
++        scsi_req_complete(&r->req, GOOD);
++    }
+     scsi_req_unref(&r->req);
+-    g_free(data);
+ }
+
+-static void scsi_unmap_complete(void *opaque, int ret)
++/* fn must submit with BDRV_REQ_NO_QUEUE and stop once iocb->canceled */
++static void scsi_disk_co_aio_start(SCSIDiskReq *r, SCSIDiskCoFunc *fn)
+ {
+-    UnmapCBData *data = opaque;
+-    SCSIDiskReq *r = data->r;
+     SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, r->req.dev);
++    SCSIDiskCoAIOCB *iocb;
+
+-    assert(r->req.aiocb != NULL);
+-    r->req.aiocb = NULL;
++    iocb = blk_aio_get(&scsi_disk_co_aiocb_info, s->qdev.conf.blk,
++                       scsi_disk_co_aio_complete, r);
++    iocb->r = r;
++    iocb->fn = fn;
++    iocb->ret = 0;
++    iocb->canceled = false;
+
+-    if (scsi_disk_req_check_error(r, ret, true)) {
+-        scsi_req_unref(&r->req);
+-        g_free(data);
+-    } else {
+-        block_acct_done(blk_get_stats(s->qdev.conf.blk), &r->acct);
+-        scsi_unmap_complete_noio(data, ret);
++    /* The matching unref is in scsi_disk_co_aio_complete */
++    scsi_req_ref(&r->req);
++    r->req.aiocb = &iocb->common;
++    aio_co_enter(qemu_get_current_aio_context(),
++                 qemu_coroutine_create(scsi_disk_co_aio_entry, iocb));
++}
++
++/* Report like scsi_handle_rw_error(), but let werror=ignore go on */
++static bool scsi_disk_ignore_error(SCSIDiskReq *r, int ret)
++{
++    BlockBackend *blk = r->req.dev->conf.blk;
++    BlockErrorAction action = blk_get_error_action(blk, false, -ret);
++
++    if (action != BLOCK_ERROR_ACTION_IGNORE) {
++        return false;
+     }
++    blk_error_action(blk, action, false, -ret);
++    return true;
++}
++
++static int coroutine_fn scsi_unmap_co(SCSIDiskCoAIOCB *iocb)
++{
++    SCSIDiskReq *r = iocb->r;
++    SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, r->req.dev);
++    BlockBackend *blk = s->qdev.conf.blk;
++    uint8_t *p = r->iov.iov_base;
++    int count = lduw_be_p(&p[2]) >> 4;
++    int i, ret;
++
++    for (i = 0; i < count; i++) {
++        uint64_t sector_num = ldq_be_p(&p[8 + i * 16]);
++        uint32_t nb_sectors = ldl_be_p(&p[8 + i * 16 + 8]);
++
++        if (iocb->canceled) {
++            return -ECANCELED;
++        }
++
++        r->sector = sector_num * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
++        r->sector_count = nb_sectors * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
++
++        block_acct_start(blk_get_stats(blk), &r->acct,
++                         r->sector_count * BDRV_SECTOR_SIZE,
++                         BLOCK_ACCT_UNMAP);
++
++        ret = blk_co_pdiscard(blk, r->sector * BDRV_SECTOR_SIZE,
++                              r->sector_count * BDRV_SECTOR_SIZE,
++                              BDRV_REQ_NO_QUEUE);
++        if (ret < 0 && !scsi_disk_ignore_error(r, ret)) {
++            return ret;
++        }
++        block_acct_done(blk_get_stats(blk), &r->acct);
++    }
++
++    return 0;
+ }
+
+ static void scsi_disk_emulate_unmap(SCSIDiskReq *r, uint8_t *inbuf)
+@@ -1805,7 +1869,8 @@ static void scsi_disk_emulate_unmap(SCSIDiskReq *r, uint8_t *inbuf)
+     SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, r->req.dev);
+     uint8_t *p = inbuf;
+     int len = r->req.cmd.xfer;
+-    UnmapCBData *data;
++    int count;
++    int i;
+
+     /* Reject ANCHOR=1.  */
+     if (r->req.cmd.buf[1] & 0x1) {
+@@ -1831,14 +1896,18 @@ static void scsi_disk_emulate_unmap(SCSIDiskReq *r, uint8_t *inbuf)
+         return;
+     }
+
+-    data = g_new0(UnmapCBData, 1);
+-    data->r = r;
+-    data->inbuf = &p[8];
+-    data->count = lduw_be_p(&p[2]) >> 4;
++    count = lduw_be_p(&p[2]) >> 4;
++    for (i = 0; i < count; i++) {
++        if (!check_lba_range(s, ldq_be_p(&p[8 + i * 16]),
++                             ldl_be_p(&p[8 + i * 16 + 8]))) {
++            block_acct_invalid(blk_get_stats(s->qdev.conf.blk),
++                               BLOCK_ACCT_UNMAP);
++            scsi_check_condition(r, SENSE_CODE(LBA_OUT_OF_RANGE));
++            return;
++        }
++    }
+
+-    /* The matching unref is in scsi_unmap_complete, before data is freed.  */
+-    scsi_req_ref(&r->req);
+-    scsi_unmap_complete_noio(data, 0);
++    scsi_disk_co_aio_start(r, scsi_unmap_co);
+     return;
+
+ invalid_param_len:
+@@ -1851,52 +1920,52 @@ invalid_field:
+     scsi_check_condition(r, SENSE_CODE(INVALID_FIELD));
+ }
+
+-typedef struct WriteSameCBData {
+-    SCSIDiskReq *r;
+-    int64_t sector;
+-    int nb_sectors;
+-    QEMUIOVector qiov;
+-    struct iovec iov;
+-} WriteSameCBData;
+-
+-static void scsi_write_same_complete(void *opaque, int ret)
++static int coroutine_fn scsi_write_same_co(SCSIDiskCoAIOCB *iocb)
+ {
+-    WriteSameCBData *data = opaque;
+-    SCSIDiskReq *r = data->r;
++    SCSIDiskReq *r = iocb->r;
+     SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, r->req.dev);
++    BlockBackend *blk = s->qdev.conf.blk;
++    uint8_t *inbuf = r->iov.iov_base;
++    uint32_t buflen = MIN(s->qdev.blocksize, r->buflen);
++    int64_t sector = r->req.cmd.lba * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
++    int64_t nb_sectors = (int64_t)scsi_data_cdb_xfer(r->req.cmd.buf) *
++                         (s->qdev.blocksize / BDRV_SECTOR_SIZE);
++    size_t size = MIN(nb_sectors * BDRV_SECTOR_SIZE, SCSI_WRITE_SAME_MAX);
++    uint8_t *buf = blk_blockalign(blk, size);
++    int ret = 0;
++    size_t i, l;
++
++    for (i = 0; i < size; i += l) {
++        l = MIN(buflen, size - i);
++        memcpy(&buf[i], inbuf, l);
++    }
+
+-    assert(r->req.aiocb != NULL);
+-    r->req.aiocb = NULL;
++    while (nb_sectors > 0) {
++        size_t chunk = MIN(nb_sectors * BDRV_SECTOR_SIZE, size);
+
+-    if (scsi_disk_req_check_error(r, ret, true)) {
+-        goto done;
+-    }
++        if (iocb->canceled) {
++            ret = -ECANCELED;
++            break;
++        }
+
+-    block_acct_done(blk_get_stats(s->qdev.conf.blk), &r->acct);
++        block_acct_start(blk_get_stats(blk), &r->acct, chunk,
++                         BLOCK_ACCT_WRITE);
++        ret = blk_co_pwrite(blk, sector << BDRV_SECTOR_BITS, chunk, buf,
++                            BDRV_REQ_NO_QUEUE);
++        if (ret < 0) {
++            if (!scsi_disk_ignore_error(r, ret)) {
++                break;
++            }
++            ret = 0;
++        }
++        block_acct_done(blk_get_stats(blk), &r->acct);
+
+-    data->nb_sectors -= data->iov.iov_len / BDRV_SECTOR_SIZE;
+-    data->sector += data->iov.iov_len / BDRV_SECTOR_SIZE;
+-    data->iov.iov_len = MIN(data->nb_sectors * BDRV_SECTOR_SIZE,
+-                            data->iov.iov_len);
+-    if (data->iov.iov_len) {
+-        block_acct_start(blk_get_stats(s->qdev.conf.blk), &r->acct,
+-                         data->iov.iov_len, BLOCK_ACCT_WRITE);
+-        /* Reinitialize qiov, to handle unaligned WRITE SAME request
+-         * where final qiov may need smaller size */
+-        qemu_iovec_init_external(&data->qiov, &data->iov, 1);
+-        r->req.aiocb = blk_aio_pwritev(s->qdev.conf.blk,
+-                                       data->sector << BDRV_SECTOR_BITS,
+-                                       &data->qiov, 0,
+-                                       scsi_write_same_complete, data);
+-        return;
++        sector += chunk / BDRV_SECTOR_SIZE;
++        nb_sectors -= chunk / BDRV_SECTOR_SIZE;
+     }
+
+-    scsi_req_complete(&r->req, GOOD);
+-
+-done:
+-    scsi_req_unref(&r->req);
+-    qemu_vfree(data->iov.iov_base);
+-    g_free(data);
++    qemu_vfree(buf);
++    return ret;
+ }
+
+ static void scsi_disk_emulate_write_same(SCSIDiskReq *r, uint8_t *inbuf)
+@@ -1904,9 +1973,6 @@ static void scsi_disk_emulate_write_same(SCSIDiskReq *r, uint8_t *inbuf)
+     SCSIRequest *req = &r->req;
+     SCSIDiskState *s = DO_UPCAST(SCSIDiskState, qdev, req->dev);
+     uint32_t nb_sectors = scsi_data_cdb_xfer(r->req.cmd.buf);
+-    WriteSameCBData *data;
+-    uint8_t *buf;
+-    int i, l;
+
+     /* Fail if PBDATA=1 or LBDATA=1 or ANCHOR=1.  */
+     if (nb_sectors == 0 || (req->cmd.buf[1] & 0x16)) {
+@@ -1938,28 +2004,7 @@ static void scsi_disk_emulate_write_same(SCSIDiskReq *r, uint8_t *inbuf)
+         return;
+     }
+
+-    data = g_new0(WriteSameCBData, 1);
+-    data->r = r;
+-    data->sector = r->req.cmd.lba * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
+-    data->nb_sectors = nb_sectors * (s->qdev.blocksize / BDRV_SECTOR_SIZE);
+-    data->iov.iov_len = MIN(data->nb_sectors * BDRV_SECTOR_SIZE,
+-                            SCSI_WRITE_SAME_MAX);
+-    data->iov.iov_base = buf = blk_blockalign(s->qdev.conf.blk,
+-                                              data->iov.iov_len);
+-    qemu_iovec_init_external(&data->qiov, &data->iov, 1);
+-
+-    for (i = 0; i < data->iov.iov_len; i += l) {
+-        l = MIN(s->qdev.blocksize, data->iov.iov_len - i);
+-        memcpy(&buf[i], inbuf, l);
+-    }
+-
+-    scsi_req_ref(&r->req);
+-    block_acct_start(blk_get_stats(s->qdev.conf.blk), &r->acct,
+-                     data->iov.iov_len, BLOCK_ACCT_WRITE);
+-    r->req.aiocb = blk_aio_pwritev(s->qdev.conf.blk,
+-                                   data->sector << BDRV_SECTOR_BITS,
+-                                   &data->qiov, 0,
+-                                   scsi_write_same_complete, data);
++    scsi_disk_co_aio_start(r, scsi_write_same_co);
+ }
+
+ static void scsi_disk_emulate_write_data(SCSIRequest *req)

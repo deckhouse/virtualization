@@ -126,6 +126,23 @@ Why this patch is kept:
 - We need to preserve the pre-`c6bd2dd63420` behavior from QEMU `9.2.0` so migration compatibility
   is not lost when updating to QEMU `10.2.4`.
 
+## 007-scsi-disk-drain.patch
+
+These patches backport the [SCSI series by Denis V. Lunev](https://patchew.org/QEMU/20261026174220.674460-1-den@openvz.org/)
+to QEMU 10.2.4. Patch 007 combines parts 1–3. The WRITE SAME hunk accounts for the
+different buffer length calculation in 10.2.4. Patch 008 combines parts 4–5.
+
+During live migration, QEMU can deactivate a disk between two parts of one SCSI
+command. The next part then reaches an inactive disk and QEMU aborts in
+`bdrv_co_write_req_prepare`. Keep the request in flight until all UNMAP descriptors
+or WRITE SAME chunks complete. Check the UNMAP ranges before the first discard.
+
+## 008-virtio-scsi-inactivation-tests.patch
+
+The virtio-scsi qtests `unmap-inactivate` and `write-same-inactivate` deactivate
+the disk during a command. Both must complete with SCSI status GOOD. When you
+update QEMU, check for equivalent upstream fixes and tests before you drop these patches.
+
 ## Dropped: 006-spice-stable-update-grid, 007-spice-merge-update-columns
 
 Both patches shaped the update rectangles QEMU hands to SPICE so that the server would start a video
