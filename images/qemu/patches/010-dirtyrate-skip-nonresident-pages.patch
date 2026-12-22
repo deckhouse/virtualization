@@ -1,0 +1,84 @@
+From: Simone Tiraboschi <stirabos@redhat.com>
+Source: https://lists.nongnu.org/archive/html/qemu-devel/2026-12/msg02747.html
+Backport: 2 of 2 for QEMU v10.2.4
+Signed-off-by: Simone Tiraboschi <stirabos@redhat.com>
+
+diff --git a/migration/dirtyrate.c b/migration/dirtyrate.c
+index 776611fef7..64f6349f77 100644
+--- a/migration/dirtyrate.c
++++ b/migration/dirtyrate.c
+@@ -377,6 +377,38 @@ static uint32_t compute_page_hash(void *ptr)
+ }
+
+
++/*
++ * Hash of an all-zero target page.  It is recorded as the reference hash of
++ * sampled pages that the host had not populated yet, so that a page which
++ * gets populated but still reads as zero is correctly counted as clean.
++ */
++static uint32_t zero_page_hash(void)
++{
++    static uint32_t hash;
++    static bool computed;
++
++    if (!computed) {
++        g_autofree void *zero_page = g_malloc0(qemu_target_page_size());
++
++        hash = compute_page_hash(zero_page);
++        computed = true;
++    }
++    return hash;
++}
++
++/*
++ * Check whether the sampled page is populated on the host, without faulting
++ * it in.  Reading guest RAM that the host has not populated yet would fault
++ * in the (THP) zero page, which both costs memory and leaves the guest
++ * paying for 4k COW faults later on.
++ */
++static bool ramblock_vfn_resident(struct RamblockDirtyInfo *info, uint64_t vfn)
++{
++    size_t page_size = qemu_target_page_size();
++
++    return qemu_page_resident(info->ramblock_addr + vfn * page_size, page_size);
++}
++
+ /*
+  * get hash result for the sampled memory with length of TARGET_PAGE_SIZE
+  * in ramblock, which starts from ramblock base address.
+@@ -421,10 +453,14 @@ static bool save_ramblock_hash(struct RamblockDirtyInfo *info)
+
+     rand  = g_rand_new();
+     for (i = 0; i < sample_pages_count; i++) {
+-        info->sample_page_vfn[i] = g_rand_int_range(rand, 0,
+-                                                    info->ramblock_pages - 1);
+-        info->hash_result[i] = get_ramblock_vfn_hash(info,
+-                                                     info->sample_page_vfn[i]);
++        uint64_t vfn = g_rand_int_range(rand, 0, info->ramblock_pages - 1);
++
++        info->sample_page_vfn[i] = vfn;
++        if (ramblock_vfn_resident(info, vfn)) {
++            info->hash_result[i] = get_ramblock_vfn_hash(info, vfn);
++        } else {
++            info->hash_result[i] = zero_page_hash();
++        }
+     }
+     g_rand_free(rand);
+
+@@ -530,6 +566,16 @@ static void calc_page_dirty_rate(struct RamblockDirtyInfo *info)
+     int i;
+
+     for (i = 0; i < info->sample_pages_count; i++) {
++        if (!ramblock_vfn_resident(info, info->sample_page_vfn[i])) {
++            /*
++             * The page is not populated on the host: it was never touched,
++             * or it was discarded (ballooning, free page reporting,
++             * MADV_DONTNEED) or swapped out.  There is nothing to send for
++             * it, so count it as clean instead of reading (and thereby
++             * populating) it.
++             */
++            continue;
++        }
+         hash = get_ramblock_vfn_hash(info, info->sample_page_vfn[i]);
+         if (hash != info->hash_result[i]) {
+             trace_calc_page_dirty_rate(info->idstr, hash, info->hash_result[i]);
