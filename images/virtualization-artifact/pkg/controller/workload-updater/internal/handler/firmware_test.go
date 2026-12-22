@@ -25,9 +25,12 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	virtv1 "kubevirt.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	vmbuilder "github.com/deckhouse/virtualization-controller/pkg/builder/vm"
+	"github.com/deckhouse/virtualization-controller/pkg/common/annotations"
 	"github.com/deckhouse/virtualization-controller/pkg/common/testutil"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2"
 	"github.com/deckhouse/virtualization/api/core/v1alpha2/vmcondition"
@@ -49,6 +52,7 @@ var _ = Describe("TestFirmwareHandler", func() {
 		firmwareImage = "firmware-image:latest"
 
 		virtControllerName      = "virt-controller"
+		virtHandlerName         = "virt-handler"
 		virtControllerNamespace = "d8-virtualization"
 	)
 
@@ -80,52 +84,52 @@ var _ = Describe("TestFirmwareHandler", func() {
 		return newVM(metav1.ConditionTrue)
 	}
 
+	newVirtHandler := func(mutate func(*appsv1.DaemonSet)) *appsv1.DaemonSet {
+		ds := &appsv1.DaemonSet{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: "apps/v1",
+				Kind:       "DaemonSet",
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       virtHandlerName,
+				Namespace:  virtControllerNamespace,
+				Generation: 1,
+			},
+			Status: appsv1.DaemonSetStatus{
+				ObservedGeneration:     1,
+				DesiredNumberScheduled: 4,
+				UpdatedNumberScheduled: 4,
+				NumberReady:            4,
+				NumberAvailable:        4,
+			},
+		}
+
+		if mutate != nil {
+			mutate(ds)
+		}
+
+		return ds
+	}
+
 	setupFirmwareEnvironment := func(vm *v1alpha2.VirtualMachine, objs ...client.Object) client.Client {
 		allObjects := []client.Object{vm}
+		hasVirtHandler := false
+
+		for _, obj := range objs {
+			if _, ok := obj.(*appsv1.DaemonSet); ok {
+				hasVirtHandler = true
+			}
+		}
+
+		if !hasVirtHandler {
+			allObjects = append(allObjects, newVirtHandler(nil))
+		}
+
 		allObjects = append(allObjects, objs...)
 		fakeClient, err := testutil.NewFakeClientWithObjects(allObjects...)
 		Expect(err).NotTo(HaveOccurred())
 
 		return fakeClient
-	}
-
-	newVirtController := func(ready bool, launcherImage string) *appsv1.Deployment {
-		replicas := int32(1)
-		deploy := &appsv1.Deployment{
-			TypeMeta: metav1.TypeMeta{
-				APIVersion: "apps/v1",
-				Kind:       "Deployment",
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       virtControllerName,
-				Namespace:  virtControllerNamespace,
-				Generation: 2,
-			},
-			Spec: appsv1.DeploymentSpec{
-				Replicas: &replicas,
-				Template: corev1.PodTemplateSpec{
-					Spec: corev1.PodSpec{
-						Containers: []corev1.Container{
-							{
-								Name: "virt-controller",
-								Args: []string{"--launcher-image", launcherImage},
-							},
-						},
-					},
-				},
-			},
-		}
-
-		deploy.Status.ObservedGeneration = deploy.Generation
-		deploy.Status.Replicas = replicas
-		deploy.Status.UpdatedReplicas = replicas
-
-		if ready {
-			deploy.Status.ReadyReplicas = replicas
-			deploy.Status.AvailableReplicas = replicas
-		}
-
-		return deploy
 	}
 
 	DescribeTable("FirmwareHandler should return serviceCompleteErr if migration executed",
@@ -148,15 +152,15 @@ var _ = Describe("TestFirmwareHandler", func() {
 				Expect(err).NotTo(HaveOccurred())
 			}
 		},
-		Entry("Migration should be executed", newVMNeedMigrate(), newVirtController(true, firmwareImage), true),
-		Entry("Migration not should be executed", newVMUpToDate(), newVirtController(true, firmwareImage), false),
-		Entry("Migration not should be executed because virt-controller not ready", newVMNeedMigrate(), newVirtController(false, firmwareImage), false),
-		Entry("Migration not should be executed because virt-controller ready but has wrong image", newVMNeedMigrate(), newVirtController(true, "wrong-image"), false),
+		Entry("Migration should be executed", newVMNeedMigrate(), NewVirtControllerDeployment(firmwareImage, nil), true),
+		Entry("Migration not should be executed", newVMUpToDate(), NewVirtControllerDeployment(firmwareImage, nil), false),
+		Entry("Migration not should be executed because virt-controller not ready", newVMNeedMigrate(), NewVirtControllerDeployment(firmwareImage, notReady()), false),
+		Entry("Migration not should be executed because virt-controller ready but has wrong image", newVMNeedMigrate(), NewVirtControllerDeployment("wrong-image:latest", nil), false),
 	)
 
-	It("should call migration when update is needed and virt-controller is ready", func() {
+	DescribeTable("Firmware update should respect internal annotation", func(disableFirmwareUpdate bool) {
 		vm := newVMNeedMigrate()
-		deploy := newVirtController(true, firmwareImage)
+		deploy := NewVirtControllerDeployment(firmwareImage, nil)
 		fakeClient = setupFirmwareEnvironment(vm, deploy)
 
 		migrationCalled := false
@@ -165,29 +169,123 @@ var _ = Describe("TestFirmwareHandler", func() {
 				migrationCalled = true
 				return false, nil
 			},
-		}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+		}, firmwareImage, virtControllerNamespace, virtControllerName, disableFirmwareUpdate)
 
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(migrationCalled).To(BeTrue())
-	})
 
-	It("should skip migration when firmware update is disabled", func() {
-		vm := newVMNeedMigrate()
-		deploy := newVirtController(true, firmwareImage)
-		fakeClient = setupFirmwareEnvironment(vm, deploy)
+		if disableFirmwareUpdate {
+			Expect(migrationCalled).To(BeFalse(), "migration should be skipped")
+		} else {
+			Expect(migrationCalled).To(BeTrue(), "migration should be executed")
+		}
+	},
+		Entry("should call migration if not disabled explicitly", false),
+		Entry("should skip migration when firmware update is disabled", true),
+	)
 
-		migrationCalled := false
-		h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
-			onceMigrate: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
-				migrationCalled = true
-				return false, nil
+	DescribeTable("should wait for the virt-handler DaemonSet rollout",
+		func(ds *appsv1.DaemonSet, expectMigration bool) {
+			vm := newVMNeedMigrate()
+			fakeClient = setupFirmwareEnvironment(vm, NewVirtControllerDeployment(firmwareImage, nil), ds)
+
+			migrationCalled := false
+			h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
+				onceMigrate: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
+					migrationCalled = true
+					return false, nil
+				},
+			}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+
+			res, err := h.Handle(ctx, vm)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(migrationCalled).To(Equal(expectMigration))
+
+			if expectMigration {
+				Expect(res.RequeueAfter).To(BeZero())
+			} else {
+				Expect(res.RequeueAfter).To(Equal(readinessRequeueInterval))
+			}
+		},
+		Entry("virt-handler is rolled out", newVirtHandler(nil), true),
+		Entry("virt-handler is rolling out", newVirtHandler(func(ds *appsv1.DaemonSet) {
+			ds.Status.UpdatedNumberScheduled = 3
+		}), false),
+		Entry("a virt-handler pod is not ready", newVirtHandler(func(ds *appsv1.DaemonSet) {
+			ds.Status.NumberReady = 3
+		}), false),
+	)
+
+	Context("migration target", func() {
+		newKVVMI := func(status corev1.ConditionStatus, handledImage string) *virtv1.VirtualMachineInstance {
+			kvvmi := &virtv1.VirtualMachineInstance{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			}
+			if status != "" {
+				kvvmi.Status.Conditions = []virtv1.VirtualMachineInstanceCondition{
+					{Type: virtv1.VirtualMachineInstanceMigrationTargetAvailable, Status: status},
+				}
+			}
+
+			if handledImage != "" {
+				kvvmi.Annotations = map[string]string{annotations.AnnVMOPWorkloadUpdateImage: handledImage}
+			}
+
+			return kvvmi
+		}
+
+		DescribeTable("should decide whether to migrate by the MigrationTargetAvailable condition",
+			func(kvvmi *virtv1.VirtualMachineInstance, expectMigration bool) {
+				fakeClient = setupFirmwareEnvironment(newVMNeedMigrate(), NewVirtControllerDeployment(firmwareImage, nil), kvvmi)
+
+				migrationCalled := false
+				h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
+					onceMigrate: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
+						migrationCalled = true
+						return false, nil
+					},
+				}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+
+				res, err := h.Handle(ctx, newVMNeedMigrate())
+				Expect(err).NotTo(HaveOccurred())
+				Expect(migrationCalled).To(Equal(expectMigration))
+
+				if expectMigration {
+					Expect(res.RequeueAfter).To(BeZero())
+				} else {
+					Expect(res.RequeueAfter).To(Equal(migrationTargetRequeueInterval))
+				}
 			},
-		}, firmwareImage, virtControllerNamespace, virtControllerName, true)
+			Entry("target is available", newKVVMI(corev1.ConditionTrue, ""), true),
+			Entry("condition is absent", newKVVMI("", ""), true),
+			Entry("target is not available", newKVVMI(corev1.ConditionFalse, ""), false),
+			Entry("target is not available but the image is already handled", newKVVMI(corev1.ConditionFalse, firmwareImage), true),
+		)
 
-		_, err := h.Handle(ctx, vm)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(migrationCalled).To(BeFalse())
+		It("should return error when kvvmi get fails", func() {
+			vm := newVMNeedMigrate()
+			deploy := NewVirtControllerDeployment(firmwareImage, nil)
+			getErr := errors.New("get kvvmi failed")
+			interceptClient, err := testutil.NewFakeClientWithInterceptorWithObjects(interceptor.Funcs{
+				Get: func(ctx context.Context, client client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*virtv1.VirtualMachineInstance); ok {
+						return getErr
+					}
+
+					return client.Get(ctx, key, obj, opts...)
+				},
+			}, vm, deploy, newVirtHandler(nil))
+			Expect(err).NotTo(HaveOccurred())
+
+			h := NewFirmwareHandler(interceptClient, &firmwareMigrationStub{
+				onceMigrate: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
+					return false, nil
+				},
+			}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+
+			_, err = h.Handle(ctx, vm)
+			Expect(err).To(MatchError(getErr))
+		})
 	})
 
 	It("should return nil when vm is nil", func() {
@@ -221,6 +319,22 @@ var _ = Describe("TestFirmwareHandler", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("should return error when virt-handler daemonset get fails", func() {
+		vm := newVMNeedMigrate()
+		deploy := NewVirtControllerDeployment(firmwareImage, nil)
+		fakeClient, err := testutil.NewFakeClientWithObjects(vm, deploy)
+		Expect(err).NotTo(HaveOccurred())
+
+		h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
+			onceMigrate: func(ctx context.Context, vm *v1alpha2.VirtualMachine, annotationKey, annotationExpectedValue string) (bool, error) {
+				return false, nil
+			},
+		}, firmwareImage, virtControllerNamespace, virtControllerName, false)
+
+		_, err = h.Handle(ctx, vm)
+		Expect(err).To(HaveOccurred())
+	})
+
 	Describe("needUpdate", func() {
 		buildVMWithConditions := func(conditions []metav1.Condition) *v1alpha2.VirtualMachine {
 			vm := vmbuilder.NewEmpty(name, namespace)
@@ -247,140 +361,6 @@ var _ = Describe("TestFirmwareHandler", func() {
 				Status: metav1.ConditionTrue,
 			}}), false),
 		)
-	})
-
-	DescribeTable("wait for the Deployment rollout before firmware migration",
-		func(change func(*appsv1.Deployment)) {
-			vm := newVMNeedMigrate()
-			deploy := newVirtController(true, firmwareImage)
-			change(deploy)
-			fakeClient = setupFirmwareEnvironment(vm, deploy)
-			migrationCalled := false
-			h := NewFirmwareHandler(fakeClient, &firmwareMigrationStub{
-				onceMigrate: func(context.Context, *v1alpha2.VirtualMachine, string, string) (bool, error) {
-					migrationCalled = true
-					return true, nil
-				},
-			}, firmwareImage, virtControllerNamespace, virtControllerName, false)
-
-			result, err := h.Handle(ctx, vm)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(migrationCalled).To(BeFalse(), "An old controller can render an old launcher while the Deployment rolls out")
-			Expect(result.RequeueAfter).To(BeNumerically(">", 0), "Firmware migration must retry after the controller rollout")
-		},
-		Entry("the new template generation is not observed", func(deploy *appsv1.Deployment) {
-			deploy.Status.ObservedGeneration = deploy.Generation - 1
-		}),
-		Entry("only the old controller replica is ready", func(deploy *appsv1.Deployment) {
-			deploy.Status.UpdatedReplicas = 0
-		}),
-		Entry("old and replacement replicas are both ready", func(deploy *appsv1.Deployment) {
-			deploy.Status.Replicas = 2
-			deploy.Status.ReadyReplicas = 2
-			deploy.Status.AvailableReplicas = 2
-		}),
-		Entry("the replacement replica is not available", func(deploy *appsv1.Deployment) {
-			deploy.Status.AvailableReplicas = 0
-		}),
-		Entry("the controller is scaled to zero", func(deploy *appsv1.Deployment) {
-			replicas := int32(0)
-			deploy.Spec.Replicas = &replicas
-			deploy.Status.Replicas = 0
-			deploy.Status.ReadyReplicas = 0
-			deploy.Status.UpdatedReplicas = 0
-			deploy.Status.AvailableReplicas = 0
-		}),
-	)
-
-	Describe("isVirtControllerUpToDate", func() {
-		It("should return error when deployment is not found", func() {
-			fakeClient := setupFirmwareEnvironment(newVMNeedMigrate())
-			h := NewFirmwareHandler(fakeClient, nil, firmwareImage, virtControllerNamespace, virtControllerName, false)
-
-			ready, err := h.isVirtControllerUpToDate(ctx)
-			Expect(err).To(HaveOccurred())
-			Expect(ready).To(BeFalse())
-		})
-
-		DescribeTable("should evaluate deployment state and launcher image",
-			func(deploy *appsv1.Deployment, expectedReady bool) {
-				fakeClient := setupFirmwareEnvironment(newVMNeedMigrate(), deploy)
-				h := NewFirmwareHandler(fakeClient, nil, firmwareImage, virtControllerNamespace, virtControllerName, false)
-
-				ready, err := h.isVirtControllerUpToDate(ctx)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(ready).To(Equal(expectedReady))
-			},
-			Entry("deployment is not ready", newVirtController(false, firmwareImage), false),
-			Entry("deployment is ready but image differs", newVirtController(true, "other-image"), false),
-			Entry("deployment is ready and image matches", newVirtController(true, firmwareImage), true),
-		)
-	})
-
-	Describe("getVirtLauncherImage", func() {
-		It("should return empty when virt-controller container is absent", func() {
-			deploy := &appsv1.Deployment{
-				Spec: appsv1.DeploymentSpec{
-					Template: corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{{
-								Name: "sidecar",
-								Args: []string{"--launcher-image", firmwareImage},
-							}},
-						},
-					},
-				},
-			}
-			Expect(getVirtLauncherImage(deploy)).To(BeEmpty())
-		})
-
-		It("should return empty when launcher image argument is absent", func() {
-			deploy := &appsv1.Deployment{
-				Spec: appsv1.DeploymentSpec{
-					Template: corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{{
-								Name: "virt-controller",
-								Args: []string{"--some-flag", "value"},
-							}},
-						},
-					},
-				},
-			}
-			Expect(getVirtLauncherImage(deploy)).To(BeEmpty())
-		})
-
-		It("should return launcher image from --launcher-image=<value>", func() {
-			deploy := &appsv1.Deployment{
-				Spec: appsv1.DeploymentSpec{
-					Template: corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{{
-								Name: "virt-controller",
-								Args: []string{"--launcher-image=" + firmwareImage},
-							}},
-						},
-					},
-				},
-			}
-			Expect(getVirtLauncherImage(deploy)).To(Equal(firmwareImage))
-		})
-
-		It("should return launcher image from command arguments", func() {
-			deploy := &appsv1.Deployment{
-				Spec: appsv1.DeploymentSpec{
-					Template: corev1.PodTemplateSpec{
-						Spec: corev1.PodSpec{
-							Containers: []corev1.Container{{
-								Name:    "virt-controller",
-								Command: []string{"virt-controller", "--launcher-image", firmwareImage},
-							}},
-						},
-					},
-				},
-			}
-			Expect(getVirtLauncherImage(deploy)).To(Equal(firmwareImage))
-		})
 	})
 
 	It("should return firmware handler name", func() {

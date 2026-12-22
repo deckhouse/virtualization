@@ -49,10 +49,11 @@ func SetupController(
 ) error {
 	client := mgr.GetClient()
 	recorder := eventrecord.NewEventRecorderLogger(mgr, ControllerName)
+	virtHandlerReadiness := handler.NewVirtHandlerReadiness(client, namespace)
 
 	handlers := []Handler{
 		handler.NewFirmwareHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.FirmwareUpdatePrefix), firmwareImage, namespace, virtControllerName, disableFirmwareUpdate),
-		handler.NewNodePlacementHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.NodePlacementUpdatePrefix)),
+		handler.NewNodePlacementHandler(client, service.NewOneShotMigrationService(client, recorder, commonvmop.NodePlacementUpdatePrefix), handler.NewVirtControllerReadiness(client, firmwareImage, namespace, virtControllerName), virtHandlerReadiness),
 	}
 	isMemoryHotplug := featuregates.Default().Enabled(featuregates.HotplugMemoryWithLiveMigration)
 
@@ -62,6 +63,7 @@ func SetupController(
 			client,
 			mgr.GetAPIReader(),
 			service.NewOneShotMigrationService(client, recorder, commonvmop.HotplugResourcesPrefix),
+			virtHandlerReadiness,
 			inplaceresize.New(featuregates.Default(), client),
 			featuregates.Default(),
 			recorder,

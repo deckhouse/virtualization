@@ -241,7 +241,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 			mockMigration := newMigrationMock(settings.shouldMigrate)
 			gate := newGate()
 
-			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 			if settings.waitTimeoutExpired {
 				h.inplaceResizeTimeout = 0
 			}
@@ -440,7 +440,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 		fakeClient = setupEnvironment(vm, kvvmi, pod)
 		migration := newMigrationMock(true)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, migration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, migration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		now := time.Now().UTC().Truncate(time.Second)
 		h.now = func() time.Time { return now }
 		check := func(usage string, age time.Duration, migrate bool) {
@@ -608,7 +608,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 			fakeClient = setupEnvironment(vm, append(objs, kvvmi, newLauncherPod(kvvmi, inPlaceResizeState{}))...)
 			mockMigration := newMigrationMock(false)
 			gate := newGate()
-			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 			result, err := h.Handle(ctx, vm)
 			Expect(err).NotTo(HaveOccurred())
 
@@ -678,6 +678,34 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 		})
 	})
 
+	It("Does not start a migration while the virt-handler rollout is not finished", func() {
+		vm, kvvmi := newVMAndKVVMI(true, inPlaceResizeState{})
+		fakeClient = setupEnvironment(vm, kvvmi, newLauncherPod(kvvmi, inPlaceResizeState{}))
+
+		mockMigration := newMigrationMock(true)
+		gate := newGate()
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(false, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+
+		result, err := h.Handle(ctx, vm)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
+		Expect(result.RequeueAfter).To(Equal(readinessRequeueInterval))
+	})
+
+	It("Returns the virt-handler readiness error without starting a migration", func() {
+		vm, kvvmi := newVMAndKVVMI(true, inPlaceResizeState{})
+		fakeClient = setupEnvironment(vm, kvvmi, newLauncherPod(kvvmi, inPlaceResizeState{}))
+
+		readinessErr := errors.New("virt-handler readiness failed")
+		mockMigration := newMigrationMock(true)
+		gate := newGate()
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(false, readinessErr), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+
+		_, err := h.Handle(ctx, vm)
+		Expect(err).To(MatchError(readinessErr))
+		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
+	})
+
 	It("Drops the configuration a migration produced the launcher pod for when another one is applied in place", func() {
 		resizeState := inPlaceResizeState{inProgress: true, conditionReason: virtv1.VirtualMachineInstanceReasonPodResizeInProgress}
 		vm, kvvmi := newVMAndKVVMI(false, resizeState)
@@ -688,7 +716,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(false)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
@@ -708,7 +736,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(false)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		_, err := h.Handle(ctx, vm)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(mockMigration.MigrateCalls()).To(BeEmpty())
@@ -733,7 +761,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 		}
 
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, newMigrationMock(false), inplaceresize.New(gate, fakeClient), gate, recorder)
+		h := NewHotplugHandler(fakeClient, fakeClient, newMigrationMock(false), newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, recorder)
 		h.inplaceResizeTimeout = 0
 
 		// The fallback is re-evaluated on every reconcile, but the user must not be flooded.
@@ -752,7 +780,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(true)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 
 		// The runtime never confirms this resize, so it falls back to live migration.
 		h.inplaceResizeTimeout = 0
@@ -779,7 +807,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 		mockMigration := newMigrationMock(true)
 		gate := newGate()
-		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
+		h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, newNoOpRecorder())
 		h.inplaceResizeTimeout = time.Minute
 
 		setMemoryChange := func(status corev1.ConditionStatus) {
@@ -838,7 +866,7 @@ var _ = Describe("TestHotplugResourcesHandler", func() {
 
 			mockMigration := newMigrationMock(true)
 			gate := newGate()
-			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, inplaceresize.New(gate, fakeClient), gate, recorder)
+			h := NewHotplugHandler(fakeClient, fakeClient, mockMigration, newVirtHandlerMock(true, nil), inplaceresize.New(gate, fakeClient), gate, recorder)
 			h.inplaceResizeTimeout = 0
 
 			result, err := h.Handle(ctx, vm)

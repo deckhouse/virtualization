@@ -62,12 +62,13 @@ const inplaceResizeConditionTimeout = 30 * time.Second
 // another operation on the virtual machine holds it back.
 const hotplugMigrationRetryInterval = 30 * time.Second
 
-func NewHotplugHandler(client client.Client, apiReader client.Reader, migration HotplugMigration, inplaceResize *inplaceresize.Service, featureGate featuregate.FeatureGate, recorder eventrecord.EventRecorderLogger) *HotplugHandler {
+func NewHotplugHandler(client client.Client, apiReader client.Reader, migration HotplugMigration, virtHandler virtHandlerReadiness, inplaceResize *inplaceresize.Service, featureGate featuregate.FeatureGate, recorder eventrecord.EventRecorderLogger) *HotplugHandler {
 	return &HotplugHandler{
 		apiReader:            apiReader,
 		now:                  time.Now,
 		client:               client,
 		migration:            migration,
+		virtHandler:          virtHandler,
 		inplaceResize:        inplaceResize,
 		featureGate:          featureGate,
 		recorder:             recorder,
@@ -81,6 +82,7 @@ type HotplugHandler struct {
 	now           func() time.Time
 	client        client.Client
 	migration     HotplugMigration
+	virtHandler   virtHandlerReadiness
 	inplaceResize *inplaceresize.Service
 	featureGate   featuregate.FeatureGate
 	recorder      eventrecord.EventRecorderLogger
@@ -262,6 +264,13 @@ func (h *HotplugHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine
 		if after := h.waitForDemand(ctx, vm, pod, plan.DeferredCPU.LastTransitionTime.Time); after > 0 {
 			return reconcile.Result{RequeueAfter: after}, nil
 		}
+	}
+
+	if ready, err := h.virtHandler.IsUpToDate(ctx); err != nil {
+		return reconcile.Result{}, err
+	} else if !ready {
+		log.Debug("Wait for virt-handler to be ready")
+		return reconcile.Result{RequeueAfter: readinessRequeueInterval}, nil
 	}
 
 	migrate, err := h.migration.Migrate(ctx, vm, hotplugmigration.Annotation, plan.Key)

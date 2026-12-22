@@ -42,16 +42,20 @@ const (
 	nodePlacementMigrationSettleDelay = time.Minute
 )
 
-func NewNodePlacementHandler(client client.Client, migration OneShotMigration) *NodePlacementHandler {
+func NewNodePlacementHandler(client client.Client, migration OneShotMigration, virtController virtControllerReadiness, virtHandler virtHandlerReadiness) *NodePlacementHandler {
 	return &NodePlacementHandler{
 		client:           client,
 		oneShotMigration: migration,
+		virtController:   virtController,
+		virtHandler:      virtHandler,
 	}
 }
 
 type NodePlacementHandler struct {
 	client           client.Client
 	oneShotMigration OneShotMigration
+	virtController   virtControllerReadiness
+	virtHandler      virtHandlerReadiness
 }
 
 func (h *NodePlacementHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualMachine) (reconcile.Result, error) {
@@ -67,6 +71,19 @@ func (h *NodePlacementHandler) Handle(ctx context.Context, vm *v1alpha2.VirtualM
 	cond, _ := conditions.GetKVVMICondition(conditions.VirtualMachineInstanceNodePlacementNotMatched, kvvmi.Status.Conditions)
 	if cond.Status != corev1.ConditionTrue {
 		return reconcile.Result{}, nil
+	}
+
+	// Skip nodeplacement migration while the components that run it are being updated.
+	if ready, err := h.virtController.IsUpToDate(ctx); err != nil {
+		return reconcile.Result{}, err
+	} else if !ready {
+		return reconcile.Result{RequeueAfter: readinessRequeueInterval}, nil
+	}
+
+	if ready, err := h.virtHandler.IsUpToDate(ctx); err != nil {
+		return reconcile.Result{}, err
+	} else if !ready {
+		return reconcile.Result{RequeueAfter: readinessRequeueInterval}, nil
 	}
 
 	// A node placement update is fulfilled via live migration. If the VMI can
