@@ -507,7 +507,11 @@ func (h LifecycleHandler) syncOperationComplete(ctx context.Context, vmop *v1alp
 		record := migrationprogress.BuildRecord(vmop, mig, time.Now())
 		if h.progressStrategy != nil && h.progressStrategy.IsNotConverging(record) {
 			reason = vmopcondition.ReasonNotConverging
-			msg = "Migration is not converging: data remaining is not decreasing at maximum throttle"
+			msg = "Migration is not converging. The amount of data left to transfer is not decreasing."
+
+			if record.AtMaxThrottle() {
+				msg = "Migration is not converging. The amount of data left to transfer is not decreasing even at maximum CPU throttling."
+			}
 		}
 	}
 

@@ -29,7 +29,7 @@
 | `MigrationWaitingForSync` | `Syncing` | `InProgress` | динамический, `10..90%` |
 | `MigrationSynchronizing` | `Syncing` | `InProgress` | динамический, `10..90%` |
 | `MigrationRunning` | `Syncing` | `InProgress` | динамический, `10..90%` |
-| прогресс синхронизации останавливается при максимальном throttling | `NotConverging` | `InProgress` | динамический, `10..90%` |
+| нет прогресса при отключённом AutoConverge или максимальном замедлении CPU | `NotConverging` | `InProgress` | динамический, `10..90%` |
 | `MigrationState.Completed == true` | `SourceSuspended` | `InProgress` | `91%` |
 | `TargetNodeDomainReadyTimestamp != nil` | `TargetResumed` | `InProgress` | `92%` |
 | `MigrationSucceeded` | `Completed` | `Completed` | `100%` |
@@ -122,16 +122,13 @@
 
 1. Для VMOP есть сохраненное состояние прогресса.
 2. Миграция вошла в итеративную стадию.
-3. Миграция находится на максимальном throttling:
-   - если auto-converge отключен, это считается максимальным throttling;
-   - если auto-converge включен, требуется `transferStatus.autoConvergeThrottle >= 99`.
+3. Если AutoConverge включён, значение `transferStatus.autoConvergeThrottle` должно быть не меньше 99. В остальных случаях контроллер не проверяет степень замедления CPU.
 4. Минимальное наблюдаемое количество оставшихся данных не улучшалось как минимум `10s`.
 
-Когда это происходит, VMOP остается в фазе `InProgress`, но `Completed.reason` становится `NotConverging`, а сообщение становится:
+VMOP остаётся в фазе `InProgress`, а `Completed.reason` принимает значение `NotConverging`. Текст сообщения зависит от настройки AutoConverge:
 
-```text
-Migration is not converging: data remaining is not decreasing at maximum throttle
-```
+- Отключён или не задан: `Migration is not converging. The amount of data left to transfer is not decreasing.`
+- Включён и достигнуто максимальное замедление CPU: `Migration is not converging. The amount of data left to transfer is not decreasing even at maximum CPU throttling.`
 
 ### Обнаружение терминальной ошибки
 
@@ -230,7 +227,7 @@ PodScheduled=False, Reason=Unschedulable
 | У целевого pod есть ошибки подключения volume | `InProgress` или `Failed` | `TargetDiskError` | `3%` |
 | Синхронизация без метрик итераций | `InProgress` | `Syncing` | `10..45%` |
 | Синхронизация с метриками итераций | `InProgress` | `Syncing` | `45..90%` |
-| Синхронизация останавливается при максимальном throttling | `InProgress` или `Failed` | `NotConverging` | динамический |
+| Нет прогресса при отключённом AutoConverge или максимальном замедлении CPU | `InProgress` или `Failed` | `NotConverging` | динамический |
 | Миграция прервана | `Failed` | `Aborted` | сохранить текущий |
 | Неизвестная ошибка | `Failed` | `Failed` | сохранить текущий |
 | Источник приостановлен во время финальной передачи | `InProgress` | `SourceSuspended` | `91%` |

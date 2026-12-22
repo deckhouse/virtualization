@@ -853,7 +853,7 @@ var _ = Describe("LifecycleHandler", func() {
 			Expect(srv.Changed().Status.Progress).To(Equal("100%"))
 		})
 
-		It("should override Syncing with NotConverging when strategy detects stall", func() {
+		DescribeTable("should explain why migration is not converging", func(enabled *bool, throttle *uint32, message string) {
 			vm := newVM(v1alpha2.PreferSafeMigrationPolicy)
 			vmop := newVMOPMigrate()
 			vmop.Status.Phase = v1alpha2.VMOPPhaseInProgress
@@ -863,6 +863,12 @@ var _ = Describe("LifecycleHandler", func() {
 			mig.Status.Phase = virtv1.MigrationRunning
 			mig.Status.MigrationState = &virtv1.VirtualMachineInstanceMigrationState{
 				StartTimestamp: &metav1.Time{Time: time.Now().Add(-2 * time.Minute)},
+				VMIMConfigurationOptions: &virtv1.VMIMConfigurationOptions{
+					AllowAutoConverge: enabled,
+				},
+				TransferStatus: &virtv1.VirtualMachineInstanceMigrationTransferStatus{
+					AutoConvergeThrottle: throttle,
+				},
 			}
 
 			stub := &progressStrategyStub{value: 50, isNotConverging: true}
@@ -880,7 +886,14 @@ var _ = Describe("LifecycleHandler", func() {
 			completed, found := conditions.GetCondition(vmopcondition.TypeCompleted, srv.Changed().Status.Conditions)
 			Expect(found).To(BeTrue())
 			Expect(completed.Reason).To(Equal(vmopcondition.ReasonNotConverging.String()))
-		})
+			Expect(completed.Message).To(Equal(message))
+		},
+			Entry("without throttle data", nil, nil, "Migration is not converging. The amount of data left to transfer is not decreasing."),
+			Entry("with AutoConverge disabled", ptr.To(false), ptr.To(uint32(0)), "Migration is not converging. The amount of data left to transfer is not decreasing."),
+			Entry("with AutoConverge enabled but no throttle data", ptr.To(true), nil, "Migration is not converging. The amount of data left to transfer is not decreasing."),
+			Entry("below maximum CPU throttling", ptr.To(true), ptr.To(uint32(50)), "Migration is not converging. The amount of data left to transfer is not decreasing."),
+			Entry("at maximum CPU throttling", ptr.To(true), ptr.To(uint32(99)), "Migration is not converging. The amount of data left to transfer is not decreasing even at maximum CPU throttling."),
+		)
 
 		It("should stay Syncing when strategy does not detect stall", func() {
 			vm := newVM(v1alpha2.PreferSafeMigrationPolicy)

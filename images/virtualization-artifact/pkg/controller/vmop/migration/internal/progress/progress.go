@@ -165,7 +165,7 @@ func (p *Progress) IsNotConverging(record Record) bool {
 		return false
 	}
 
-	if !isAtMaxThrottle(record) {
+	if record.AutoConverge && !record.AtMaxThrottle() {
 		return false
 	}
 
@@ -367,12 +367,9 @@ func updateMinRemaining(record Record, state *State) {
 	}
 }
 
-func isAtMaxThrottle(record Record) bool {
-	if !record.AutoConverge {
-		return true
-	}
-
-	return record.HasThrottle && record.Throttle >= 0.99
+// AtMaxThrottle reports whether AutoConverge has reached the maximum CPU throttle.
+func (record Record) AtMaxThrottle() bool {
+	return record.AutoConverge && record.HasThrottle && record.Throttle >= 0.99
 }
 
 func updateMetricState(record Record, state *State) {

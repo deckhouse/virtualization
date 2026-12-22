@@ -29,7 +29,7 @@ The controller does not mirror KubeVirt migration phases one-to-one. It converts
 | `MigrationWaitingForSync` | `Syncing` | `InProgress` | dynamic, `10..90%` |
 | `MigrationSynchronizing` | `Syncing` | `InProgress` | dynamic, `10..90%` |
 | `MigrationRunning` | `Syncing` | `InProgress` | dynamic, `10..90%` |
-| sync progress stalls at maximum throttle | `NotConverging` | `InProgress` | dynamic, `10..90%` |
+| sync progress stalls with AutoConverge off or at maximum CPU throttling | `NotConverging` | `InProgress` | dynamic, `10..90%` |
 | `MigrationState.Completed == true` | `SourceSuspended` | `InProgress` | `91%` |
 | `TargetNodeDomainReadyTimestamp != nil` | `TargetResumed` | `InProgress` | `92%` |
 | `MigrationSucceeded` | `Completed` | `Completed` | `100%` |
@@ -122,16 +122,13 @@ The strategy returns `true` only when all conditions are met:
 
 1. There is stored progress state for the VMOP.
 2. The migration has entered the iterative stage.
-3. Migration is at maximum throttle:
-   - if auto-converge is disabled, it is treated as maximum throttle;
-   - if auto-converge is enabled, `transferStatus.autoConvergeThrottle >= 99` is required.
+3. If AutoConverge is enabled, `transferStatus.autoConvergeThrottle` must be at least 99. Otherwise, the controller does not check the throttle value.
 4. The minimum observed remaining data has not improved for at least `10s`.
 
-When this happens, the VMOP stays `InProgress`, but `Completed.reason` becomes `NotConverging` and the message becomes:
+The VMOP stays `InProgress` with `Completed.reason` set to `NotConverging`. The message depends on AutoConverge:
 
-```text
-Migration is not converging: data remaining is not decreasing at maximum throttle
-```
+- Disabled or not specified: `Migration is not converging. The amount of data left to transfer is not decreasing.`
+- Enabled at maximum CPU throttling: `Migration is not converging. The amount of data left to transfer is not decreasing even at maximum CPU throttling.`
 
 ### Terminal failed detection
 
@@ -230,7 +227,7 @@ Important messages:
 | Target pod has volume attach errors | `InProgress` or `Failed` | `TargetDiskError` | `3%` |
 | Syncing without iteration metrics | `InProgress` | `Syncing` | `10..45%` |
 | Syncing with iteration metrics | `InProgress` | `Syncing` | `45..90%` |
-| Sync stalls at maximum throttle | `InProgress` or `Failed` | `NotConverging` | dynamic |
+| Sync stalls with AutoConverge off or at maximum CPU throttling | `InProgress` or `Failed` | `NotConverging` | dynamic |
 | Migration is aborted | `Failed` | `Aborted` | keep current |
 | Unknown failure | `Failed` | `Failed` | keep current |
 | Source suspended during final handoff | `InProgress` | `SourceSuspended` | `91%` |
