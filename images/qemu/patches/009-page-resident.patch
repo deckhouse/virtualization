@@ -1,0 +1,92 @@
+From: Simone Tiraboschi <stirabos@redhat.com>
+Source: https://lists.nongnu.org/archive/html/qemu-devel/2026-12/msg02746.html
+Backport: 1 of 2 for QEMU v10.2.4
+Signed-off-by: Simone Tiraboschi <stirabos@redhat.com>
+
+diff --git a/include/qemu/osdep.h b/include/qemu/osdep.h
+index b27d159d5b..694300ef49 100644
+--- a/include/qemu/osdep.h
++++ b/include/qemu/osdep.h
+@@ -804,6 +804,27 @@ static inline intptr_t qemu_real_host_page_mask(void)
+     return -(intptr_t)qemu_real_host_page_size();
+ }
+
++/**
++ * qemu_page_resident:
++ * @addr: start of the range to query
++ * @len: length of the range to query, in bytes
++ *
++ * Query whether every host page backing [@addr, @addr + @len) is resident
++ * in memory, without faulting any of them in.
++ *
++ * Returns false only when residency could be determined and at least one
++ * page is not resident.  On hosts that cannot answer the question, or for
++ * mappings the query fails on, the range is reported as resident so that
++ * callers fall back to their normal behaviour.
++ *
++ * Note that a page may be reported as not resident because it has never
++ * been populated, because it was discarded (ballooning, MADV_DONTNEED),
++ * or because it was swapped out; the three cases are indistinguishable.
++ * For shared and file-backed mappings this reports page cache residency
++ * rather than the state of this process' page tables.
++ */
++bool qemu_page_resident(const void *addr, size_t len);
++
+ /*
+  * After using getopt or getopt_long, if you need to parse another set
+  * of options, then you must reset optind.  Unfortunately the way to
+diff --git a/meson.build b/meson.build
+index 35e10d8cf1..9ca60e9837 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2806,6 +2806,10 @@ endif
+ config_host_data.set('CONFIG_MADVISE', has_madvise)
+ config_host_data.set('HAVE_MADVISE_WITHOUT_PROTOTYPE', missing_madvise_proto)
+
++config_host_data.set('CONFIG_MINCORE', cc.links(osdep_prefix + '''
++  #include <sys/mman.h>
++  int main(void) { unsigned char v; return mincore(0, 4096, (void *)&v); }'''))
++
+ config_host_data.set('CONFIG_MEMFD', cc.links(osdep_prefix + '''
+   #include <sys/mman.h>
+   int main(void) { return memfd_create("foo", MFD_ALLOW_SEALING); }'''))
+diff --git a/util/osdep.c b/util/osdep.c
+index 4a8b8b5a90..1af127a293 100644
+--- a/util/osdep.c
++++ b/util/osdep.c
+@@ -67,6 +67,35 @@ int qemu_madvise(void *addr, size_t len, int advice)
+ #endif
+ }
+
++bool qemu_page_resident(const void *addr, size_t len)
++{
++#if defined(CONFIG_MINCORE)
++    size_t psize = qemu_real_host_page_size();
++    uintptr_t start = QEMU_ALIGN_DOWN((uintptr_t)addr, psize);
++    uintptr_t end = QEMU_ALIGN_UP((uintptr_t)addr + len, psize);
++    size_t npages = (end - start) / psize;
++    g_autofree unsigned char *vec = g_malloc(npages);
++    size_t i;
++
++    /*
++     * The third argument is unsigned char * on Linux and char * on the
++     * BSDs and macOS; go through void * so that both prototypes are happy.
++     */
++    if (mincore((void *)start, end - start, (void *)vec) < 0) {
++        return true;
++    }
++
++    for (i = 0; i < npages; i++) {
++        if (!(vec[i] & 0x1)) {
++            return false;
++        }
++    }
++    return true;
++#else
++    return true;
++#endif
++}
++
+ static int qemu_mprotect__osdep(void *addr, size_t size, int prot)
+ {
+     g_assert(!((uintptr_t)addr & ~qemu_real_host_page_mask()));

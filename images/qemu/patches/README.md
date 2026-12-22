@@ -143,6 +143,36 @@ The virtio-scsi qtests `unmap-inactivate` and `write-same-inactivate` deactivate
 the disk during a command. Both must complete with SCSI status GOOD. When you
 update QEMU, check for equivalent upstream fixes and tests before you drop these patches.
 
+## 009-page-resident.patch
+
+Patches 009 and 010 backport Simone Tiraboschi's [page sampling proposal](https://lists.nongnu.org/archive/html/qemu-devel/2026-12/msg02748.html)
+to QEMU 10.2.4. The upstream series is under review.
+
+Patch 009 checks page residency with `mincore()` without reading page contents.
+If the check fails, QEMU reads the page as before.
+
+## 010-dirtyrate-skip-nonresident-pages.patch
+
+After a VM memory increase, the virtio-mem address range can be much larger than the
+memory available to the guest. Sampling random pages across that range can allocate
+enough host page tables to exceed the pod memory limit and terminate QEMU.
+
+Patch 010 checks both sampling passes. It uses the hash of a zero page for a
+nonresident page on the first pass and counts a nonresident page as clean on the
+second pass. This can change the estimate for swapped or discarded pages. The
+patches do not disable sampling or change migration progress counters.
+
+When updating QEMU, check for an upstream fix before removing both patches. Test
+repeated dirty rate measurements with a sparse virtio-mem device. Check the host
+page table size and the reported rate under guest writes before and after migration.
+
+## 011-dirtyrate-sampling-test.patch
+
+The Linux qtest `qmp/dirty-rate-sparse-ram` maps a sparse file as guest RAM.
+It checks that no pages are resident before or after a `calc-dirty-rate` sample.
+The build runs the test before packaging QEMU. Keep this regression test until
+upstream QEMU includes an equivalent check.
+
 ## Dropped: 006-spice-stable-update-grid, 007-spice-merge-update-columns
 
 Both patches shaped the update rectangles QEMU hands to SPICE so that the server would start a video

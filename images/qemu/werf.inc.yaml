@@ -195,16 +195,19 @@ shell:
     (
       cd /{{ $gitRepoName }}-{{ $version }}/build || exit 1
       export QEMU_MODULE_DIR="$PWD" QTEST_QEMU_BINARY=./qemu-system-x86_64
-      suite=/x86_64/pc/i440FX-pcihost/pci-bus-pc/pci-bus/virtio-scsi-pci/virtio-scsi-pci-tests
-      for name in unmap-inactivate write-same-inactivate; do
-        result=$(timeout 60 tests/qtest/qos-test --tap -p "$suite/$name") || {
+      run_qtest() {
+        result=$(timeout 60 "$1" --tap -p "$2") || {
           printf '%s\n' "$result"
           exit 1
         }
         printf '%s\n' "$result"
         # GLib also exits successfully when the filter matches no tests.
-        printf '%s\n' "$result" | grep -Fxq "ok 1 $suite/$name" || exit 1
-      done
+        printf '%s\n' "$result" | grep -Fxq "ok 1 $2" || exit 1
+      }
+      suite=/x86_64/pc/i440FX-pcihost/pci-bus-pc/pci-bus/virtio-scsi-pci/virtio-scsi-pci-tests
+      run_qtest tests/qtest/qos-test "$suite/unmap-inactivate"
+      run_qtest tests/qtest/qos-test "$suite/write-same-inactivate"
+      run_qtest tests/qtest/qmp-test /x86_64/qmp/dirty-rate-sparse-ram
     ) || exit 1
     /install-qemu.sh --version-num "{{ $version }}" \
                         -s /{{ $gitRepoName }}-{{ $version }} \

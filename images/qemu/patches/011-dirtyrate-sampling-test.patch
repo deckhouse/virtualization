@@ -1,0 +1,82 @@
+QEMU 10.2.4: Check that dirty rate sampling leaves sparse RAM nonresident.
+
+diff --git a/tests/qtest/qmp-test.c b/tests/qtest/qmp-test.c
+--- a/tests/qtest/qmp-test.c
++++ b/tests/qtest/qmp-test.c
+@@ -12,6 +12,7 @@
+
+ #include "qemu/osdep.h"
+ #include "libqtest.h"
++#include "qemu/units.h"
+ #include "qapi/error.h"
+ #include "qapi/qapi-visit-control.h"
+ #include "qobject/qdict.h"
+@@ -356,6 +357,59 @@
+     qtest_quit(qts);
+ }
+
++#ifdef __linux__
++static void assert_nonresident(void *ram, size_t size)
++{
++    size_t pages = size / getpagesize();
++    g_autofree unsigned char *vec = g_new(unsigned char, pages);
++
++    g_assert_cmpint(mincore(ram, size, vec), ==, 0);
++    for (size_t i = 0; i < pages; i++) {
++        g_assert_cmpint(vec[i] & 1, ==, 0);
++    }
++}
++
++static void test_dirty_rate_sparse_ram(void)
++{
++    const size_t size = 128 * MiB;
++    g_autofree char *path = NULL;
++    int fd = g_file_open_tmp("qtest-dirty-rate-XXXXXX", &path, NULL);
++    QTestState *qts;
++    void *ram;
++    int64_t deadline;
++
++    g_assert_cmpint(fd, >=, 0);
++    g_assert_cmpint(ftruncate(fd, size), ==, 0);
++    /* Observe the same page cache as QEMU without reading the file. */
++    ram = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
++    g_assert(ram != MAP_FAILED);
++    close(fd);
++    qts = qtest_initf("-nodefaults -machine none,memory-backend=ram -m 128M "
++                      "-object memory-backend-file,id=ram,size=128M,"
++                      "share=on,mem-path=%s", path);
++    unlink(path);
++    assert_nonresident(ram, size);
++    qtest_qmp_assert_success(qts, "{'execute':'calc-dirty-rate',"
++                             "'arguments':{'calc-time':1,"
++                             "'mode':'page-sampling'}}");
++    deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
++    for (;;) {
++        g_autoptr(QDict) info = qtest_qmp_assert_success_ref(
++            qts, "{'execute':'query-dirty-rate'}");
++
++        if (!strcmp(qdict_get_str(info, "status"), "measured")) {
++            g_assert_cmpint(qdict_get_int(info, "dirty-rate"), ==, 0);
++            break;
++        }
++        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
++        g_usleep(10000);
++    }
++    assert_nonresident(ram, size);
++    munmap(ram, size);
++    qtest_quit(qts);
++}
++#endif
++
+ int main(int argc, char *argv[])
+ {
+     g_test_init(&argc, &argv, NULL);
+@@ -370,5 +424,8 @@
+     qtest_add_func("qmp/no-bootable-device-event",
+                    test_qmp_no_bootable_device_event);
+
++#ifdef __linux__
++    qtest_add_func("qmp/dirty-rate-sparse-ram", test_dirty_rate_sparse_ram);
++#endif
+     return g_test_run();
+ }
